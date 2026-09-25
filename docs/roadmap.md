@@ -32,12 +32,29 @@ Build a thin vertical slice first, then widen it. Do not start a version before 
 - Public benchmarks against SQLite and PostgreSQL on defined workloads.
 - Exit: results, charts and limitations documented.
 
+## v0.6: Containers and distribution
+- A single Dockerfile that builds the Go server (statically linked, embeds or talks to the Rust storage engine) into one minimal image — the Python estimator and TS dashboard ship as separate optional images, matching the existing "optional components degrade gracefully" rule.
+- Multi-arch build (amd64 + arm64) published to Docker Hub and GHCR, tagged by semver (`glasshouse:0.6.0`, `glasshouse:latest`), same convention as `postgres:16`.
+- A `docker run -p 5432:5432 glasshouse` one-liner that works with no config, plus the existing `docker-compose.yml` for the full stack (server + dashboard + estimator).
+- A minimal persistent-volume example in the README (`-v glasshouse-data:/var/lib/glasshouse`).
+- Exit: someone with zero local setup can `docker run` the image and run their first query within a minute, timed and documented.
+
 ## Later ideas
 - LSM storage option and an adaptive layout.
 - Replication and a small cluster mode.
 - A learned index experiment.
 - Vector search next to relational rows.
+- Official Helm chart / Kubernetes operator, once the container image has real-world usage.
 
 ## Milestone habits
 - Every version: update the changelog, the status table and the benchmarks.
 - Every design choice: add a short note to `docs/decisions.md`.
+
+## Distribution and go-to-market
+Containers and marketing both only make sense once there's something real to point at — the v0.3 "make it public" milestone is the earliest honest moment to start either.
+
+- **Containers**: see v0.6 above. Don't publish a Docker image before v0.3 — an empty or toy image under a real tag erodes trust before the project has anything to show.
+- **Building in public**: start posting progress (on X and wherever else) at v0.3, not before — "look what I'm planning" posts are cheap and forgettable; "here's a working SQL engine that explains itself, here's the SQLite-comparison test passing" is a real claim people can check.
+- **What's actually worth a post**: each roadmap exit criterion is a natural post — "crash-killed the process 10,000 times, zero committed writes lost" (v0.2) is a far stronger hook than "started a database project." Benchmarks with real numbers (v0.5) are the single best marketing asset this project will produce — they're the kind of post that gets shared by people who don't know you.
+- **Honesty discipline carries into marketing too**: every public claim must link to the benchmark or test that backs it (this is already a project rule in `docs/decisions.md` — it applies doubly once there's an audience watching).
+- **Launch moment**: treat the v0.3 repo-goes-public milestone as the actual launch — one real post, with the SQLite-comparison test and a short demo GIF of the explain-trace dashboard, rather than a slow trickle of "soon" posts beforehand.
