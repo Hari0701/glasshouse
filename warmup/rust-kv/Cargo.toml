@@ -1,0 +1,15 @@
+[package]
+name = "rust-kv"
+version = "0.1.0"
+edition = "2021"
+description = "v0.0 warm-up: a toy key-value store with a write-ahead log. Not the real storage engine."
+
+[dependencies]
+
+[lib]
+name = "rust_kv"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rust-kv"
+path = "src/main.rs"
