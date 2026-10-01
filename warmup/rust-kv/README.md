@@ -31,6 +31,14 @@ than silently read back wrong.
 cargo test
 ```
 
+A real bug was caught this way during development: recovery stopped replay at
+a torn record but never truncated it off the file, so a write made right after
+recovery landed *after* the leftover garbage and became unreachable on the
+*next* reopen. The fix: recovery truncates the WAL back to the last valid
+record boundary. The test that catches this reopens the store a third time
+after writing past the recovered point — worth keeping in mind for the real
+engine: a crash test is only as good as how many times it reopens.
+
 ## What this does NOT do (on purpose — that's the point of a warm-up)
 
 No B+ tree, no page cache, no concurrent access, no compaction, no real crash

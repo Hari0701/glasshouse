@@ -203,6 +203,15 @@ impl KvStore {
                 None => {
                     let end = wal.seek(SeekFrom::End(0))?;
                     stopped_early = end > pos_before;
+                    if stopped_early {
+                        // A torn/corrupt record is lingering garbage, not data:
+                        // truncate back to the last valid record boundary.
+                        // Otherwise a future append would land after the
+                        // garbage, and the NEXT replay would stop at the
+                        // garbage before ever reaching that new record.
+                        wal.set_len(pos_before)?;
+                        wal.seek(SeekFrom::Start(pos_before))?;
+                    }
                     break;
                 }
             }
@@ -343,11 +352,21 @@ mod tests {
         assert_eq!(kv2.get(b"good2"), Some(&b"v2".to_vec()));
         assert_eq!(kv2.len(), 2);
 
-        // And the store must still be writable after a recovered-from crash.
+        // And the store must still be writable after a recovered-from crash —
+        // and that write must survive yet another reopen (this is the part that
+        // catches a recovery that forgot to truncate the torn garbage: without
+        // truncation, good3's record lands after the garbage, and this next
+        // open() would stop replay at the garbage before ever reaching it).
         drop(kv2);
         let (mut kv3, _, _) = KvStore::open(&path).unwrap();
         kv3.put(b"good3", b"v3").unwrap();
         assert_eq!(kv3.get(b"good3"), Some(&b"v3".to_vec()));
+        drop(kv3);
+
+        let (kv4, replayed4, stopped_early4) = KvStore::open(&path).unwrap();
+        assert_eq!(replayed4, 3, "good1, good2, good3 — the garbage must be gone");
+        assert!(!stopped_early4, "recovery should have truncated the torn record");
+        assert_eq!(kv4.get(b"good3"), Some(&b"v3".to_vec()));
 
         fs::remove_file(&path).unwrap();
     }

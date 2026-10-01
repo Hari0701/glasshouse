@@ -2,9 +2,14 @@
 
 Build a thin vertical slice first, then widen it. Do not start a version before the previous one passes its exit criteria.
 
-## v0.0: Warm-up (about 2 weeks)
+## v0.0: Warm-up — DONE
 - Learn the weaker language of each pair through small tools: a key-value store with a write-ahead log.
 - Exit: a working toy store you understand end to end.
+- Built in both languages: `warmup/rust-kv/` and `warmup/go-kv/`, same WAL format on both sides. Both pass
+  crash-recovery and checksum-corruption tests. A real bug was found and fixed along the way (see both
+  READMEs): recovery must truncate a torn trailing record off the file, not just stop replaying at it —
+  otherwise a write made right after recovery becomes unreachable on the *next* reopen. Worth remembering
+  for v0.2's real crash-recovery work: a crash test is only as strong as how many times it reopens.
 
 ## v0.1: Storage (Rust)
 - Page-based file format and a buffer cache.
