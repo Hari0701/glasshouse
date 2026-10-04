@@ -11,10 +11,16 @@ Build a thin vertical slice first, then widen it. Do not start a version before 
   otherwise a write made right after recovery becomes unreachable on the *next* reopen. Worth remembering
   for v0.2's real crash-recovery work: a crash test is only as strong as how many times it reopens.
 
-## v0.1: Storage (Rust)
+## v0.1: Storage (Rust) — DONE
 - Page-based file format and a buffer cache.
 - B+ tree with insert, get and range scan, including node splits.
 - Exit: property tests match a reference map; a benchmark records baseline numbers.
+- Built in `storage/`: 16 tests passing — page round-trips, disk allocation, buffer pool eviction with real
+  persistence/mutation checks (not just API-compiles checks), leaf splits, internal splits (root actually
+  changes), range scan across a split boundary, and a 4000-op randomized test against a `BTreeMap` reference
+  with periodic full-agreement checks throughout the run. Baseline benchmark recorded in `storage/README.md`.
+  Known, stated gaps carried forward on purpose: fixed-size `[u8; 32]` values (no slotted pages yet), no
+  delete, no WAL/crash-recovery (that's v0.2), no concurrency.
 
 ## v0.2: Durability (Rust) and server (Go)
 - Write-ahead log and crash recovery.
@@ -45,6 +51,10 @@ Build a thin vertical slice first, then widen it. Do not start a version before 
 - Exit: someone with zero local setup can `docker run` the image and run their first query within a minute, timed and documented.
 
 ## Later ideas
+- Natural-language querying in the dashboard, once v0.3's SQL layer exists: an LLM translates a question
+  into SQL, the generated SQL is always shown to the user and run through the same planner/explain-trace as
+  hand-written SQL — never a hidden separate execution path. Raw SQL stays the primary, always-available way
+  to query; this is an additive convenience layer on top, not a replacement.
 - LSM storage option and an adaptive layout.
 - Replication and a small cluster mode.
 - A learned index experiment.

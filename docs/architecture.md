@@ -27,6 +27,10 @@ Why Python: the data and ML tooling lives there, and it is the fastest place to 
 
 ### TypeScript: dashboard
 Query plans and traces, time travel and diff views, and live metrics for cache, log and compaction.
+Also the query-writing surface: a raw SQL editor, plus a natural-language box that asks an LLM to translate
+a question into SQL before running it — the generated SQL is always shown and run through the same planner
+and explain-trace as hand-written SQL, never executed as a hidden second path. This needs the SQL layer
+(v0.3) to exist first; the LLM translation step is additive on top of it, not a replacement for it.
 
 Why TypeScript: the best fit for interactive visual explanation.
 

@@ -1,0 +1,11 @@
+[package]
+name = "storage"
+version = "0.1.0"
+edition = "2021"
+description = "Glasshouse's real storage engine: page-based file, buffer cache, B+ tree. v0.1: insert, get, range scan, node splits. No delete, no WAL/crash-recovery yet (that's v0.2) and no concurrency yet."
+
+[dependencies]
+
+[lib]
+name = "storage"
+path = "src/lib.rs"
