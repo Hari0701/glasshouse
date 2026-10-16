@@ -1,0 +1,56 @@
+// The Storage API contract: Rust implements this as a gRPC server, Go (and
+// anything else) is a client of it. Defined once, generated into both
+// languages, per docs/decisions.md's "Contracts between components" rule.
+//
+// Scope note, stated honestly: this matches what the storage engine actually
+// implements today (Insert, Get, Range — v0.1/v0.2). The architecture doc's
+// fuller list (Delete, Snapshot, Version, Stats) is real future work, not
+// secretly already here; this file will grow as those land, not before.
+syntax = "proto3";
+
+package glasshouse.storage.v1;
+
+option go_package = "glasshouse/proto/storagev1";
+
+service Storage {
+  // Insert or overwrite a key. Durable (fsync'd) by the time this returns.
+  rpc Insert(InsertRequest) returns (InsertResponse);
+
+  // Point lookup. found=false means the key does not exist.
+  rpc Get(GetRequest) returns (GetResponse);
+
+  // Inclusive range scan [start_key, end_key], ascending key order.
+  rpc Range(RangeRequest) returns (RangeResponse);
+}
+
+message InsertRequest {
+  uint64 key = 1;
+  bytes value = 2; // must be exactly 32 bytes today (page.rs's VALUE_SIZE) — a
+                    // real API would not have this restriction once variable-
+                    // length slotted pages land; tracked, not hidden.
+}
+
+message InsertResponse {}
+
+message GetRequest {
+  uint64 key = 1;
+}
+
+message GetResponse {
+  bool found = 1;
+  bytes value = 2; // only meaningful if found == true
+}
+
+message RangeRequest {
+  uint64 start_key = 1;
+  uint64 end_key = 2;
+}
+
+message Entry {
+  uint64 key = 1;
+  bytes value = 2;
+}
+
+message RangeResponse {
+  repeated Entry entries = 1;
+}

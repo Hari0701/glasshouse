@@ -2,9 +2,15 @@
 name = "storage"
 version = "0.1.0"
 edition = "2021"
-description = "Glasshouse's real storage engine: page-based file, buffer cache, B+ tree. v0.1: insert, get, range scan, node splits. No delete, no WAL/crash-recovery yet (that's v0.2) and no concurrency yet."
+description = "Glasshouse's real storage engine: page-based file, buffer cache, B+ tree, WAL/crash-recovery (v0.2), and a gRPC server exposing it (the Storage API Go calls into)."
 
 [dependencies]
+tonic = "0.12"
+prost = "0.13"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+
+[build-dependencies]
+tonic-build = "0.12"
 
 [lib]
 name = "storage"

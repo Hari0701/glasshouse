@@ -2,3 +2,4 @@ target/
 *.wal
 Cargo.lock
 go-kv/go-kv
+storage/target/
