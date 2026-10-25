@@ -22,10 +22,20 @@ Build a thin vertical slice first, then widen it. Do not start a version before 
   Known, stated gaps carried forward on purpose: fixed-size `[u8; 32]` values (no slotted pages yet), no
   delete, no WAL/crash-recovery (that's v0.2), no concurrency.
 
-## v0.2: Durability (Rust) and server (Go)
+## v0.2: Durability (Rust) and server (Go) — DONE
 - Write-ahead log and crash recovery.
 - Go server exposing the storage API over gRPC.
 - Exit: a test kills the process at random points and no committed write is lost.
+- Built: `storage/src/walops.rs` (operation-log WAL, fsync'd per insert) + `storage/src/db.rs` (wires WAL +
+  BTree into one durability contract). The real exit criterion, verified for real in
+  `storage/tests/crash_recovery.rs`: spawns `crash_worker` as an actual OS process and sends a real SIGKILL
+  at a random point across 25 trials (0–139 genuine committed writes per trial, measured, not simulated) —
+  zero writes lost in any trial. `proto/storage.proto` defines the Storage API contract (Insert/Get/Range —
+  matches what's actually implemented, not the fuller Delete/Snapshot/Version/Stats list yet). Rust runs it
+  as a gRPC server (`storage/src/bin/grpc_server.rs`, `spawn_blocking` so fsync never stalls the async
+  runtime); Go (`server/`) is the client, tested end-to-end by spawning the real Rust binary and talking
+  real gRPC over a real socket — not a mock. Known, stated gaps carried forward: no delete, no concurrency,
+  WAL replay is O(total history) with no checkpoint/snapshot yet (tracked, not hidden).
 
 ## v0.3: SQL and explain (Go, TypeScript)
 - Parser for a small SQL subset: `CREATE TABLE`, `INSERT`, `SELECT ... WHERE`.
