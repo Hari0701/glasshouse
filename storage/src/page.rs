@@ -31,7 +31,11 @@
 //! keys `>= key_{num_keys-1}`.
 
 pub const PAGE_SIZE: usize = 4096;
-pub const VALUE_SIZE: usize = 32;
+// Bumped from 32 to 256 in v0.3 to fit a real SQL row (several columns,
+// short TEXT values) inside the fixed-size slot. Still fixed-size on
+// purpose — see the module comment above: variable-length slotted pages are
+// real future work, not secretly done here by picking a bigger constant.
+pub const VALUE_SIZE: usize = 256;
 
 const HEADER_SIZE: usize = 1 + 2 + 8; // type + num_keys + next_leaf/unused
 const LEAF_ENTRY_SIZE: usize = 8 + VALUE_SIZE; // key + value

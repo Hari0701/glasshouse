@@ -13,7 +13,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-const ValueSize = 32 // must match storage/src/page.rs's VALUE_SIZE
+const ValueSize = 256 // must match storage/src/page.rs's VALUE_SIZE
 
 // Client is a thin, typed wrapper around the generated gRPC stub.
 type Client struct {

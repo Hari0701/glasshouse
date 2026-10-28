@@ -25,9 +25,9 @@ service Storage {
 
 message InsertRequest {
   uint64 key = 1;
-  bytes value = 2; // must be exactly 32 bytes today (page.rs's VALUE_SIZE) — a
-                    // real API would not have this restriction once variable-
-                    // length slotted pages land; tracked, not hidden.
+  bytes value = 2; // must be exactly storage::page::VALUE_SIZE bytes today (256
+                    // as of v0.3) — a real API would not have this restriction
+                    // once variable-length slotted pages land; tracked, not hidden.
 }
 
 message InsertResponse {}
