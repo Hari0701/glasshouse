@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 
+	"glasshouse/server/sql"
 	storagev1 "glasshouse/server/storagev1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -55,11 +56,10 @@ func (c *Client) Get(ctx context.Context, key uint64) (value []byte, found bool,
 	return resp.Value, resp.Found, nil
 }
 
-// Entry is one key/value pair from a Range call.
-type Entry struct {
-	Key   uint64
-	Value []byte
-}
+// Entry is one key/value pair from a Range call — a plain alias to sql.Entry
+// so *Client satisfies sql.Store with exactly one shared type, not two
+// structurally-identical-but-distinct ones.
+type Entry = sql.Entry
 
 // Range performs an inclusive range scan [startKey, endKey] in ascending
 // key order.
