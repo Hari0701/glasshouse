@@ -98,6 +98,18 @@ func (e *Engine) execInsert(ctx context.Context, s InsertStmt) (*QueryResult, er
 		return nil, err
 	}
 	key := KeyFor(info.ID, s.Values[0].Int)
+	// column[0] is always the primary key (v0.3 rule); a repeated value must
+	// be rejected, matching a real SQL PRIMARY KEY, not silently overwrite
+	// the existing row. Found by the randomized SQLite-comparison test,
+	// which inserted a repeated id and saw glasshouse keep one row where
+	// SQLite kept two (SQLite without a PK) — the fix is this check, not
+	// loosening the comparison, since real SQL INSERT on a PK conflict
+	// errors rather than upserting.
+	if _, found, err := e.store.Get(ctx, key); err != nil {
+		return nil, fmt.Errorf("storage get failed: %w", err)
+	} else if found {
+		return nil, fmt.Errorf("duplicate primary key value %s for table %q", formatValue(s.Values[0]), s.Table)
+	}
 	if err := e.store.Insert(ctx, key, row[:]); err != nil {
 		return nil, fmt.Errorf("storage insert failed: %w", err)
 	}
