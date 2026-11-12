@@ -37,11 +37,25 @@ Build a thin vertical slice first, then widen it. Do not start a version before 
   real gRPC over a real socket — not a mock. Known, stated gaps carried forward: no delete, no concurrency,
   WAL replay is O(total history) with no checkpoint/snapshot yet (tracked, not hidden).
 
-## v0.3: SQL and explain (Go, TypeScript)
+## v0.3: SQL and explain (Go, TypeScript) — DONE
 - Parser for a small SQL subset: `CREATE TABLE`, `INSERT`, `SELECT ... WHERE`.
 - Planner that uses the index; every result carries an explain trace.
 - Dashboard page showing results and the trace.
 - Exit: randomized comparison against SQLite passes. Make the repository public here, with an honest status page.
+- Built: `server/sql/` — lexer, recursive-descent parser, a JSON-sidecar catalog (table schemas,
+  stated simplification: not yet inside the WAL/B+tree), fixed-size row encode/decode, and
+  `engine.go`'s planner (`WHERE` on the primary key is a single `Get`; anything else is a full
+  `Range` scan filtered in Go — both paths documented in the trace they return). 28 unit tests.
+  The real exit criterion, `server/sql_sqlite_compare_test.go`: 500 randomized CREATE/INSERT/SELECT
+  ops run against the real engine (real Rust storage server, real gRPC) and a real SQLite
+  (`modernc.org/sqlite`), diffing every SELECT's rows. It caught a genuine bug on first run —
+  INSERT silently overwrote a row on a repeated primary key instead of rejecting it like a real
+  PRIMARY KEY — fixed in the engine, not by loosening the test. The dashboard
+  (`dashboard/`, Next.js) is a real SQL editor and explain-trace viewer talking to a small HTTP API
+  (`server/httpapi/`, `server/cmd/apiserver/`) that wraps the same engine — no mocked data anywhere
+  in the path from browser to disk. Known, stated gaps carried forward: `WHERE` is equality-only on
+  at most one column, no `UPDATE`/`DELETE`, no joins, no secondary indexes — all real future work,
+  not silently assumed solved.
 
 ## v0.4: Versions and intelligence (Rust, Python)
 - Versioned storage and time-travel queries.
