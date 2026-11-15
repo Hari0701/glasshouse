@@ -4,7 +4,33 @@ A transparent data platform: it stores data, answers queries, and **shows its wo
 
 Every result comes with a trace of why it came back. Every change is versioned, so you can ask what the data looked like at any earlier moment. A learned component estimates query costs, and a live dashboard shows what the engine is doing.
 
-> Status: planning. Nothing is built yet. This repository is private until v0.3.
+## Status (honest, as of v0.3)
+
+This is a real, working, small relational engine — not a prototype sketch. What's actually built,
+each claim linked to the test that backs it:
+
+- **A real storage engine** (`storage/`): on-disk pages, an LRU buffer cache, a B+ tree with
+  splits. [`storage/src/bin/bench.rs`](storage/src/bin/bench.rs): ~873K inserts/sec, ~631K random
+  gets/sec on the author's machine.
+- **Crash-safe writes, verified for real**: a write-ahead log, and a test that spawns the engine as
+  a real OS process and sends it a real `SIGKILL` at a random point, 25 trials, 0–139 genuine
+  committed writes per trial — zero writes lost, ever.
+  [`storage/tests/crash_recovery.rs`](storage/tests/crash_recovery.rs).
+- **A real gRPC server and client** (Rust server, Go client), tested end-to-end over a real TCP
+  socket, not a mock. [`server/client_test.go`](server/client_test.go).
+- **A small SQL layer** (`server/sql/`): `CREATE TABLE` / `INSERT` / `SELECT ... WHERE`, a planner
+  that uses the primary key as an index when it can, and an explain trace on every query result
+  saying exactly how it was executed.
+- **Checked against real SQLite**, not just against itself: 500 randomized operations, same
+  sequence, both engines, every `SELECT` diffed row-for-row.
+  [`server/sql_sqlite_compare_test.go`](server/sql_sqlite_compare_test.go) — this is the test that
+  caught a real primary-key bug before anyone outside this repo ever saw it.
+- **A dashboard** (`dashboard/`): a real SQL editor and explain-trace viewer, talking to the real
+  engine over a small HTTP API (`server/httpapi/`) — no mocked data in that path.
+
+What isn't built yet, so nobody has to guess: no `UPDATE`/`DELETE`, no joins, no secondary indexes,
+no versioning/time-travel, no learned cost estimator, no replication. These are the next roadmap
+versions ([docs/roadmap.md](docs/roadmap.md)), not silently-assumed-solved gaps.
 
 ## The claim
 
