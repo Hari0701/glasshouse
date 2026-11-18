@@ -75,6 +75,12 @@ func TestRandomizedComparisonAgainstSQLite(t *testing.T) {
 	}
 	defer ref.Close()
 
+	if _, err := engine.Execute(ctx, "CREATE DATABASE compare"); err != nil {
+		t.Fatalf("glasshouse CREATE DATABASE: %v", err)
+	}
+	if _, err := engine.Execute(ctx, "USE compare"); err != nil {
+		t.Fatalf("glasshouse USE: %v", err)
+	}
 	// glasshouse's column[0] is always the primary key by convention (not
 	// expressed in its own CREATE TABLE syntax, which has no PRIMARY KEY
 	// clause yet); the SQLite reference needs id declared PRIMARY KEY

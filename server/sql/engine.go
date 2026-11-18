@@ -3,6 +3,7 @@ package sql
 import (
 	"context"
 	"fmt"
+	"sync"
 )
 
 // Entry is one key/value pair from a Range call. Defined here, in sql/, so
@@ -37,9 +38,9 @@ type ExplainTrace struct {
 }
 
 // QueryResult is what Execute returns for any statement. Columns/Rows are
-// only populated for SELECT; Trace is only populated for SELECT (CREATE
-// TABLE and INSERT have nothing to explain — they don't choose between a
-// scan and an index lookup).
+// only populated for SELECT; Trace is only populated for SELECT (everything
+// else has nothing to explain — only SELECT chooses between a scan and an
+// index lookup).
 type QueryResult struct {
 	Message string
 	Columns []string
@@ -47,9 +48,22 @@ type QueryResult struct {
 	Trace   *ExplainTrace
 }
 
+// Engine holds the one open connection's current database (set by USE),
+// like a real SQL client session — CREATE TABLE/INSERT/SELECT all operate
+// inside whichever database was last selected. There is deliberately no
+// per-request database argument: a real client picks a database once with
+// USE and stays there, the same session model Postgres/MySQL clients use.
+//
+// currentDB is guarded by a mutex since the HTTP API (server/httpapi) can
+// serve concurrent requests against one *Engine; this does not make the
+// engine safe for concurrent *writers* in general (no row-level or
+// table-level locking exists yet — a stated gap, not hidden).
 type Engine struct {
 	catalog *Catalog
 	store   Store
+
+	mu        sync.Mutex
+	currentDB string
 }
 
 func NewEngine(catalog *Catalog, store Store) *Engine {
@@ -62,8 +76,14 @@ func (e *Engine) Execute(ctx context.Context, src string) (*QueryResult, error) 
 		return nil, fmt.Errorf("parse error: %w", err)
 	}
 	switch s := stmt.(type) {
+	case CreateDatabaseStmt:
+		return e.execCreateDatabase(s)
+	case UseStmt:
+		return e.execUse(s)
 	case CreateTableStmt:
 		return e.execCreateTable(s)
+	case CreateTriggerStmt:
+		return e.execCreateTrigger(s)
 	case InsertStmt:
 		return e.execInsert(ctx, s)
 	case SelectStmt:
@@ -73,51 +93,174 @@ func (e *Engine) Execute(ctx context.Context, src string) (*QueryResult, error) 
 	}
 }
 
+func (e *Engine) requireDB() (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.currentDB == "" {
+		return "", fmt.Errorf("no database selected: run USE <database> first")
+	}
+	return e.currentDB, nil
+}
+
+func (e *Engine) execCreateDatabase(s CreateDatabaseStmt) (*QueryResult, error) {
+	if _, err := e.catalog.CreateDatabase(s.Name); err != nil {
+		return nil, err
+	}
+	return &QueryResult{Message: fmt.Sprintf("database %q created", s.Name)}, nil
+}
+
+func (e *Engine) execUse(s UseStmt) (*QueryResult, error) {
+	if _, err := e.catalog.Database(s.Database); err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	e.currentDB = s.Database
+	e.mu.Unlock()
+	return &QueryResult{Message: fmt.Sprintf("using database %q", s.Database)}, nil
+}
+
 func (e *Engine) execCreateTable(s CreateTableStmt) (*QueryResult, error) {
-	if _, err := e.catalog.CreateTable(s.Table, s.Columns); err != nil {
+	dbName, err := e.requireDB()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := e.catalog.CreateTable(dbName, s.Table, s.Columns); err != nil {
 		return nil, err
 	}
 	return &QueryResult{Message: fmt.Sprintf("table %q created", s.Table)}, nil
 }
 
+func (e *Engine) execCreateTrigger(s CreateTriggerStmt) (*QueryResult, error) {
+	dbName, err := e.requireDB()
+	if err != nil {
+		return nil, err
+	}
+	// Validate the action table exists and every NEW.col reference names a
+	// real column on the firing table, at CREATE TRIGGER time — not lazily
+	// discovered the first time the trigger fires.
+	sourceInfo, err := e.catalog.Table(dbName, s.Table)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := e.catalog.Table(dbName, s.ActionTable); err != nil {
+		return nil, fmt.Errorf("trigger action table: %w", err)
+	}
+	for _, v := range s.ActionValues {
+		if !v.IsNewRef {
+			continue
+		}
+		found := false
+		for _, c := range sourceInfo.Columns {
+			if c.Name == v.Column {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("trigger %q references NEW.%s, but table %q has no such column", s.Name, v.Column, s.Table)
+		}
+	}
+	trig := s.Trigger
+	if err := e.catalog.AddTrigger(dbName, s.Table, &trig); err != nil {
+		return nil, err
+	}
+	return &QueryResult{Message: fmt.Sprintf("trigger %q created on %q", s.Name, s.Table)}, nil
+}
+
 func (e *Engine) execInsert(ctx context.Context, s InsertStmt) (*QueryResult, error) {
-	info, err := e.catalog.Table(s.Table)
+	dbName, err := e.requireDB()
 	if err != nil {
 		return nil, err
 	}
-	if len(s.Values) != len(info.Columns) {
-		return nil, fmt.Errorf("table %q has %d columns, but INSERT supplied %d values", s.Table, len(info.Columns), len(s.Values))
-	}
-	// The parser already guarantees column[0] (the primary key) is INTEGER;
-	// the first value must match that at insert time too.
-	if !s.Values[0].IsInt {
-		return nil, fmt.Errorf("primary key column %q is INTEGER, got a string value", info.Columns[0].Name)
-	}
-	row, err := EncodeRow(info.Columns, s.Values)
-	if err != nil {
+	if err := e.insertRow(ctx, dbName, s.Table, s.Values); err != nil {
 		return nil, err
-	}
-	key := KeyFor(info.ID, s.Values[0].Int)
-	// column[0] is always the primary key (v0.3 rule); a repeated value must
-	// be rejected, matching a real SQL PRIMARY KEY, not silently overwrite
-	// the existing row. Found by the randomized SQLite-comparison test,
-	// which inserted a repeated id and saw glasshouse keep one row where
-	// SQLite kept two (SQLite without a PK) — the fix is this check, not
-	// loosening the comparison, since real SQL INSERT on a PK conflict
-	// errors rather than upserting.
-	if _, found, err := e.store.Get(ctx, key); err != nil {
-		return nil, fmt.Errorf("storage get failed: %w", err)
-	} else if found {
-		return nil, fmt.Errorf("duplicate primary key value %s for table %q", formatValue(s.Values[0]), s.Table)
-	}
-	if err := e.store.Insert(ctx, key, row[:]); err != nil {
-		return nil, fmt.Errorf("storage insert failed: %w", err)
 	}
 	return &QueryResult{Message: "1 row inserted"}, nil
 }
 
+// insertRow is the shared path for a user's INSERT and for a trigger's
+// cascaded INSERT action — both need the identical validate/encode/dedupe
+// logic, and both must fire any further AFTER INSERT triggers registered on
+// the table they wrote to (so trigger chains work, not just one level).
+func (e *Engine) insertRow(ctx context.Context, dbName, table string, values []Value) error {
+	info, err := e.catalog.Table(dbName, table)
+	if err != nil {
+		return err
+	}
+	if len(values) != len(info.Columns) {
+		return fmt.Errorf("table %q has %d columns, but INSERT supplied %d values", table, len(info.Columns), len(values))
+	}
+	// The parser already guarantees column[0] (the primary key) is INTEGER;
+	// the first value must match that at insert time too.
+	if !values[0].IsInt {
+		return fmt.Errorf("primary key column %q is INTEGER, got a string value", info.Columns[0].Name)
+	}
+	row, err := EncodeRow(info.Columns, values)
+	if err != nil {
+		return err
+	}
+	db, err := e.catalog.Database(dbName)
+	if err != nil {
+		return err
+	}
+	key := KeyFor(db.ID, info.ID, values[0].Int)
+	// column[0] is always the primary key; a repeated value must be
+	// rejected, matching a real SQL PRIMARY KEY, not silently overwrite the
+	// existing row (found by the randomized SQLite-comparison test).
+	if _, found, err := e.store.Get(ctx, key); err != nil {
+		return fmt.Errorf("storage get failed: %w", err)
+	} else if found {
+		return fmt.Errorf("duplicate primary key value %s for table %q", formatValue(values[0]), table)
+	}
+	if err := e.store.Insert(ctx, key, row[:]); err != nil {
+		return fmt.Errorf("storage insert failed: %w", err)
+	}
+
+	triggers, err := e.catalog.TriggersFor(dbName, table)
+	if err != nil {
+		return err
+	}
+	for _, trig := range triggers {
+		childValues := make([]Value, len(trig.ActionValues))
+		for i, tv := range trig.ActionValues {
+			if tv.IsNewRef {
+				idx := -1
+				for j, c := range info.Columns {
+					if c.Name == tv.Column {
+						idx = j
+						break
+					}
+				}
+				if idx == -1 {
+					// Already validated at CREATE TRIGGER time; this would
+					// only happen if the table's schema could change after
+					// the trigger was created, which this subset doesn't
+					// support (no ALTER TABLE) — defensive, not reachable
+					// in practice today.
+					return fmt.Errorf("trigger %q: NEW.%s no longer matches table %q's columns", trig.Name, tv.Column, table)
+				}
+				childValues[i] = values[idx]
+			} else {
+				childValues[i] = tv.Literal
+			}
+		}
+		if err := e.insertRow(ctx, dbName, trig.ActionTable, childValues); err != nil {
+			return fmt.Errorf("trigger %q (on %q) failed: %w — the original row above was still inserted; there is no transactional rollback between a row and its triggers yet", trig.Name, table, err)
+		}
+	}
+	return nil
+}
+
 func (e *Engine) execSelect(ctx context.Context, s SelectStmt) (*QueryResult, error) {
-	info, err := e.catalog.Table(s.Table)
+	dbName, err := e.requireDB()
+	if err != nil {
+		return nil, err
+	}
+	info, err := e.catalog.Table(dbName, s.Table)
+	if err != nil {
+		return nil, err
+	}
+	db, err := e.catalog.Database(dbName)
 	if err != nil {
 		return nil, err
 	}
@@ -127,23 +270,23 @@ func (e *Engine) execSelect(ctx context.Context, s SelectStmt) (*QueryResult, er
 	}
 
 	if s.Where == nil {
-		return e.fullScan(ctx, s.Table, info, columnNames, nil)
+		return e.fullScan(ctx, db.ID, s.Table, info, columnNames, nil)
 	}
 
 	if s.Where.Column == info.Columns[0].Name {
-		return e.pointLookup(ctx, info, columnNames, s.Where.Value)
+		return e.pointLookup(ctx, db.ID, info, columnNames, s.Where.Value)
 	}
 
-	return e.fullScan(ctx, s.Table, info, columnNames, s.Where)
+	return e.fullScan(ctx, db.ID, s.Table, info, columnNames, s.Where)
 }
 
 // pointLookup is the "planner uses the index" path: WHERE is on the primary
 // key, so this is a single Get by the exact key, not a scan over the table.
-func (e *Engine) pointLookup(ctx context.Context, info *TableInfo, columnNames []string, pkValue Value) (*QueryResult, error) {
+func (e *Engine) pointLookup(ctx context.Context, dbID uint8, info *TableInfo, columnNames []string, pkValue Value) (*QueryResult, error) {
 	if !pkValue.IsInt {
 		return nil, fmt.Errorf("primary key column %q is INTEGER, WHERE value was a string", info.Columns[0].Name)
 	}
-	key := KeyFor(info.ID, pkValue.Int)
+	key := KeyFor(dbID, info.ID, pkValue.Int)
 	data, found, err := e.store.Get(ctx, key)
 	if err != nil {
 		return nil, fmt.Errorf("storage get failed: %w", err)
@@ -165,10 +308,10 @@ func (e *Engine) pointLookup(ctx context.Context, info *TableInfo, columnNames [
 }
 
 // fullScan is the fallback path: either no WHERE clause at all, or a WHERE
-// on a non-primary-key column (which this engine has no index for — v0.3
-// only indexes the primary key, by construction of the keyspace itself).
-func (e *Engine) fullScan(ctx context.Context, table string, info *TableInfo, columnNames []string, where *WhereClause) (*QueryResult, error) {
-	start, end := TableKeyRange(info.ID)
+// on a non-primary-key column (which this engine has no index for — only
+// the primary key is indexed, by construction of the keyspace itself).
+func (e *Engine) fullScan(ctx context.Context, dbID uint8, table string, info *TableInfo, columnNames []string, where *WhereClause) (*QueryResult, error) {
+	start, end := TableKeyRange(dbID, info.ID)
 	entries, err := e.store.Range(ctx, start, end)
 	if err != nil {
 		return nil, fmt.Errorf("storage range scan failed: %w", err)

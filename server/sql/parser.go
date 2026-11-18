@@ -63,14 +63,150 @@ func (p *Parser) parseStatement() (Statement, error) {
 	}
 	switch p.cur().Text {
 	case "CREATE":
-		return p.parseCreateTable()
+		return p.parseCreate()
+	case "USE":
+		return p.parseUse()
 	case "INSERT":
 		return p.parseInsert()
 	case "SELECT":
 		return p.parseSelect()
 	default:
-		return nil, fmt.Errorf("unsupported statement %q at position %d (v0.3 only supports CREATE TABLE, INSERT, SELECT)", p.cur().Text, p.cur().Pos)
+		return nil, fmt.Errorf("unsupported statement %q at position %d", p.cur().Text, p.cur().Pos)
 	}
+}
+
+// parseCreate looks one token past CREATE to decide which of
+// CREATE DATABASE / CREATE TABLE / CREATE TRIGGER is being parsed.
+func (p *Parser) parseCreate() (Statement, error) {
+	if p.pos+1 >= len(p.toks) {
+		return nil, fmt.Errorf("expected DATABASE, TABLE or TRIGGER after CREATE at position %d", p.cur().Pos)
+	}
+	switch p.toks[p.pos+1].Text {
+	case "DATABASE":
+		return p.parseCreateDatabase()
+	case "TABLE":
+		return p.parseCreateTable()
+	case "TRIGGER":
+		return p.parseCreateTrigger()
+	default:
+		return nil, fmt.Errorf("expected DATABASE, TABLE or TRIGGER after CREATE at position %d, got %q", p.toks[p.pos+1].Pos, p.toks[p.pos+1].Text)
+	}
+}
+
+func (p *Parser) parseCreateDatabase() (Statement, error) {
+	if err := p.expectKeyword("CREATE"); err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("DATABASE"); err != nil {
+		return nil, err
+	}
+	name, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	return CreateDatabaseStmt{Name: name}, nil
+}
+
+func (p *Parser) parseUse() (Statement, error) {
+	if err := p.expectKeyword("USE"); err != nil {
+		return nil, err
+	}
+	name, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	return UseStmt{Database: name}, nil
+}
+
+// parseCreateTrigger parses:
+//
+//	CREATE TRIGGER <name> AFTER INSERT ON <table>
+//	INSERT INTO <actionTable> VALUES (<value-or-NEW.col>, ...)
+func (p *Parser) parseCreateTrigger() (Statement, error) {
+	if err := p.expectKeyword("CREATE"); err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("TRIGGER"); err != nil {
+		return nil, err
+	}
+	name, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("AFTER"); err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("INSERT"); err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("ON"); err != nil {
+		return nil, err
+	}
+	table, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("INSERT"); err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("INTO"); err != nil {
+		return nil, err
+	}
+	actionTable, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("VALUES"); err != nil {
+		return nil, err
+	}
+	if err := p.expectKind(TokLParen, "'('"); err != nil {
+		return nil, err
+	}
+
+	var values []TriggerValue
+	for {
+		v, err := p.parseTriggerValue()
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, v)
+		if p.cur().Kind == TokComma {
+			p.advance()
+			continue
+		}
+		break
+	}
+	if err := p.expectKind(TokRParen, "')'"); err != nil {
+		return nil, err
+	}
+
+	return CreateTriggerStmt{Trigger{
+		Name:         name,
+		Table:        table,
+		ActionTable:  actionTable,
+		ActionValues: values,
+	}}, nil
+}
+
+// parseTriggerValue parses either a literal (same as a normal INSERT value)
+// or NEW.<column>.
+func (p *Parser) parseTriggerValue() (TriggerValue, error) {
+	if p.cur().Kind == TokKeyword && p.cur().Text == "NEW" {
+		p.advance()
+		if err := p.expectKind(TokDot, "'.'"); err != nil {
+			return TriggerValue{}, err
+		}
+		col, err := p.expectIdent()
+		if err != nil {
+			return TriggerValue{}, err
+		}
+		return TriggerValue{IsNewRef: true, Column: col}, nil
+	}
+	v, err := p.parseValue()
+	if err != nil {
+		return TriggerValue{}, err
+	}
+	return TriggerValue{Literal: v}, nil
 }
 
 func (p *Parser) parseCreateTable() (Statement, error) {

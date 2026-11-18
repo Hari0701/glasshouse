@@ -56,6 +56,42 @@ type SelectStmt struct {
 	Where *WhereClause // nil means no WHERE clause (full scan)
 }
 
-func (CreateTableStmt) isStatement() {}
-func (InsertStmt) isStatement()      {}
-func (SelectStmt) isStatement()      {}
+type CreateDatabaseStmt struct {
+	Name string
+}
+
+type UseStmt struct {
+	Database string
+}
+
+// TriggerValue is one value in a trigger's INSERT action: either a literal,
+// same as a normal INSERT VALUES entry, or a reference to a column of the
+// row that just fired the trigger (NEW.<column>).
+type TriggerValue struct {
+	IsNewRef bool
+	Column   string // meaningful when IsNewRef
+	Literal  Value  // meaningful when !IsNewRef
+}
+
+// Trigger is a parsed (and, once added to the catalog, persisted)
+// CREATE TRIGGER <Name> AFTER INSERT ON <Table> INSERT INTO <ActionTable>
+// VALUES (...). v0.3.1's stated scope: AFTER INSERT only (no UPDATE/DELETE
+// triggers, since this subset has no UPDATE/DELETE yet), and the action is
+// always a single INSERT — no multi-statement trigger bodies.
+type Trigger struct {
+	Name         string
+	Table        string
+	ActionTable  string
+	ActionValues []TriggerValue
+}
+
+type CreateTriggerStmt struct {
+	Trigger
+}
+
+func (CreateTableStmt) isStatement()    {}
+func (InsertStmt) isStatement()         {}
+func (SelectStmt) isStatement()         {}
+func (CreateDatabaseStmt) isStatement() {}
+func (UseStmt) isStatement()            {}
+func (CreateTriggerStmt) isStatement()  {}

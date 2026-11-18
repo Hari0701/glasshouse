@@ -58,17 +58,36 @@ func TestEncodeRowRejectsOversizedText(t *testing.T) {
 }
 
 func TestKeyForGivesDisjointRangesPerTable(t *testing.T) {
-	k1 := KeyFor(1, 100)
-	k2 := KeyFor(2, 100)
+	k1 := KeyFor(0, 1, 100)
+	k2 := KeyFor(0, 2, 100)
 	if k1 == k2 {
 		t.Fatal("two different tables must not produce the same key for the same primary key value")
 	}
-	start1, end1 := TableKeyRange(1)
+	start1, end1 := TableKeyRange(0, 1)
 	if k1 < start1 || k1 > end1 {
 		t.Fatalf("key %d for table 1 should fall within its own range [%d, %d]", k1, start1, end1)
 	}
-	start2, end2 := TableKeyRange(2)
+	start2, end2 := TableKeyRange(0, 2)
 	if k1 >= start2 && k1 <= end2 {
 		t.Fatal("table 1's key must not fall inside table 2's range")
+	}
+}
+
+func TestKeyForGivesDisjointRangesPerDatabase(t *testing.T) {
+	// Same table id, different database id — must not collide, since two
+	// databases are allowed to reuse the same table-id sequence
+	// independently (each database's NextTableID starts at 1).
+	k1 := KeyFor(1, 1, 100)
+	k2 := KeyFor(2, 1, 100)
+	if k1 == k2 {
+		t.Fatal("two different databases must not produce the same key for the same table id and primary key")
+	}
+	start1, end1 := TableKeyRange(1, 1)
+	if k1 < start1 || k1 > end1 {
+		t.Fatalf("key %d for db 1/table 1 should fall within its own range [%d, %d]", k1, start1, end1)
+	}
+	start2, end2 := TableKeyRange(2, 1)
+	if k1 >= start2 && k1 <= end2 {
+		t.Fatal("db 1's key must not fall inside db 2's range")
 	}
 }

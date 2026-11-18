@@ -40,13 +40,21 @@ func (f *fakeStore) Range(_ context.Context, start, end uint64) ([]Entry, error)
 	return out, nil
 }
 
+// newTestEngine returns an engine with a database already created and
+// selected (USE'd) — most tests care about table/row behavior, not the
+// database layer itself, so they shouldn't all have to spell out
+// CREATE DATABASE/USE. Tests that specifically exercise multi-database
+// behavior build their own engine instead (see TestMultipleDatabasesAreIsolated).
 func newTestEngine(t *testing.T) *Engine {
 	t.Helper()
 	cat, err := OpenCatalog(filepath.Join(t.TempDir(), "catalog.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewEngine(cat, newFakeStore())
+	e := NewEngine(cat, newFakeStore())
+	mustExec(t, e, "CREATE DATABASE testdb")
+	mustExec(t, e, "USE testdb")
+	return e
 }
 
 func mustExec(t *testing.T, e *Engine, src string) *QueryResult {
@@ -155,6 +163,79 @@ func TestInsertIntoNonexistentTableFails(t *testing.T) {
 	_, err := e.Execute(context.Background(), "INSERT INTO ghost VALUES (1, 'x')")
 	if err == nil {
 		t.Fatal("expected an error inserting into a table that was never created")
+	}
+}
+
+func TestInsertFailsWithoutUse(t *testing.T) {
+	cat, err := OpenCatalog(filepath.Join(t.TempDir(), "catalog.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(cat, newFakeStore())
+	_, err = e.Execute(context.Background(), "CREATE TABLE users (id INTEGER, name TEXT)")
+	if err == nil {
+		t.Fatal("expected an error creating a table before any USE <database>")
+	}
+}
+
+func TestMultipleDatabasesAreIsolated(t *testing.T) {
+	cat, err := OpenCatalog(filepath.Join(t.TempDir(), "catalog.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(cat, newFakeStore())
+
+	mustExec(t, e, "CREATE DATABASE shop")
+	mustExec(t, e, "CREATE DATABASE blog")
+
+	mustExec(t, e, "USE shop")
+	mustExec(t, e, "CREATE TABLE items (id INTEGER, name TEXT)")
+	mustExec(t, e, "INSERT INTO items VALUES (1, 'widget')")
+
+	mustExec(t, e, "USE blog")
+	mustExec(t, e, "CREATE TABLE items (id INTEGER, name TEXT)")
+	mustExec(t, e, "INSERT INTO items VALUES (1, 'first post')")
+
+	blogRes := mustExec(t, e, "SELECT * FROM items")
+	if len(blogRes.Rows) != 1 || blogRes.Rows[0][1].Str != "first post" {
+		t.Fatalf("blog.items should only have its own row, got %+v", blogRes.Rows)
+	}
+
+	mustExec(t, e, "USE shop")
+	shopRes := mustExec(t, e, "SELECT * FROM items")
+	if len(shopRes.Rows) != 1 || shopRes.Rows[0][1].Str != "widget" {
+		t.Fatalf("shop.items should only have its own row, got %+v", shopRes.Rows)
+	}
+}
+
+func TestTriggerFiresOnInsert(t *testing.T) {
+	e := newTestEngine(t)
+	mustExec(t, e, "CREATE TABLE accounts (id INTEGER, name TEXT)")
+	mustExec(t, e, "CREATE TABLE audit_log (id INTEGER, name TEXT)")
+	mustExec(t, e, "CREATE TRIGGER log_insert AFTER INSERT ON accounts INSERT INTO audit_log VALUES (NEW.id, NEW.name)")
+
+	mustExec(t, e, "INSERT INTO accounts VALUES (1, 'alice')")
+
+	logRes := mustExec(t, e, "SELECT * FROM audit_log")
+	if len(logRes.Rows) != 1 || logRes.Rows[0][0].Int != 1 || logRes.Rows[0][1].Str != "alice" {
+		t.Fatalf("expected the trigger to have copied the row into audit_log, got %+v", logRes.Rows)
+	}
+
+	// The original insert must still have happened too — a trigger is an
+	// addition, not a redirect.
+	acctRes := mustExec(t, e, "SELECT * FROM accounts WHERE id = 1")
+	if len(acctRes.Rows) != 1 || acctRes.Rows[0][1].Str != "alice" {
+		t.Fatalf("expected the original row to still be inserted into accounts, got %+v", acctRes.Rows)
+	}
+}
+
+func TestTriggerRejectsUnknownNewColumn(t *testing.T) {
+	e := newTestEngine(t)
+	mustExec(t, e, "CREATE TABLE accounts (id INTEGER, name TEXT)")
+	mustExec(t, e, "CREATE TABLE audit_log (id INTEGER, note TEXT)")
+	_, err := e.Execute(context.Background(), "CREATE TRIGGER bad AFTER INSERT ON accounts INSERT INTO audit_log VALUES (NEW.id, NEW.nope)")
+	if err == nil {
+		t.Fatal("expected an error referencing NEW.nope, a column accounts does not have")
 	}
 }
 

@@ -130,6 +130,68 @@ func TestParseTrailingSemicolonIsOptionalAndAllowed(t *testing.T) {
 	}
 }
 
+func TestParseCreateDatabase(t *testing.T) {
+	stmt, err := Parse("CREATE DATABASE shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cd, ok := stmt.(CreateDatabaseStmt)
+	if !ok {
+		t.Fatalf("expected CreateDatabaseStmt, got %T", stmt)
+	}
+	if cd.Name != "shop" {
+		t.Fatalf("expected database 'shop', got %q", cd.Name)
+	}
+}
+
+func TestParseUse(t *testing.T) {
+	stmt, err := Parse("USE shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, ok := stmt.(UseStmt)
+	if !ok {
+		t.Fatalf("expected UseStmt, got %T", stmt)
+	}
+	if u.Database != "shop" {
+		t.Fatalf("expected database 'shop', got %q", u.Database)
+	}
+}
+
+func TestParseCreateTrigger(t *testing.T) {
+	stmt, err := Parse("CREATE TRIGGER log_insert AFTER INSERT ON accounts INSERT INTO audit_log VALUES (NEW.id, NEW.name)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trig, ok := stmt.(CreateTriggerStmt)
+	if !ok {
+		t.Fatalf("expected CreateTriggerStmt, got %T", stmt)
+	}
+	if trig.Name != "log_insert" || trig.Table != "accounts" || trig.ActionTable != "audit_log" {
+		t.Fatalf("unexpected trigger fields: %+v", trig.Trigger)
+	}
+	if len(trig.ActionValues) != 2 {
+		t.Fatalf("expected 2 action values, got %d", len(trig.ActionValues))
+	}
+	if !trig.ActionValues[0].IsNewRef || trig.ActionValues[0].Column != "id" {
+		t.Fatalf("expected first value NEW.id, got %+v", trig.ActionValues[0])
+	}
+	if !trig.ActionValues[1].IsNewRef || trig.ActionValues[1].Column != "name" {
+		t.Fatalf("expected second value NEW.name, got %+v", trig.ActionValues[1])
+	}
+}
+
+func TestParseCreateTriggerAcceptsLiteralsMixedWithNewRefs(t *testing.T) {
+	stmt, err := Parse("CREATE TRIGGER t AFTER INSERT ON a INSERT INTO b VALUES (1, NEW.name)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trig := stmt.(CreateTriggerStmt)
+	if trig.ActionValues[0].IsNewRef || trig.ActionValues[0].Literal.Int != 1 {
+		t.Fatalf("expected first value literal 1, got %+v", trig.ActionValues[0])
+	}
+}
+
 func TestParseRejectsUnterminatedString(t *testing.T) {
 	_, err := Parse("INSERT INTO t VALUES (1, 'oops)")
 	if err == nil {

@@ -1,6 +1,7 @@
-// Package sql is v0.3's "small SQL subset": CREATE TABLE, INSERT, and
-// SELECT ... WHERE col = value (equality only — anything richer than that is
-// real future work, not secretly supported). This file is the lexer.
+// Package sql is a small SQL subset: CREATE DATABASE, USE, CREATE TABLE,
+// INSERT, SELECT ... WHERE col = value (equality only), and
+// CREATE TRIGGER ... AFTER INSERT ON ... (anything richer than this is real
+// future work, not secretly supported). This file is the lexer.
 package sql
 
 import (
@@ -22,6 +23,7 @@ const (
 	TokStar
 	TokEquals
 	TokSemicolon
+	TokDot
 )
 
 type Token struct {
@@ -33,6 +35,8 @@ type Token struct {
 var keywords = map[string]bool{
 	"CREATE": true, "TABLE": true, "INSERT": true, "INTO": true, "VALUES": true,
 	"SELECT": true, "FROM": true, "WHERE": true, "INTEGER": true, "TEXT": true,
+	"DATABASE": true, "USE": true,
+	"TRIGGER": true, "AFTER": true, "ON": true, "NEW": true,
 }
 
 type Lexer struct {
@@ -78,6 +82,9 @@ func (l *Lexer) Next() (Token, error) {
 	case c == ';':
 		l.pos++
 		return Token{Kind: TokSemicolon, Pos: start}, nil
+	case c == '.':
+		l.pos++
+		return Token{Kind: TokDot, Pos: start}, nil
 	case c == '\'':
 		return l.lexString(start)
 	case isDigit(c):
