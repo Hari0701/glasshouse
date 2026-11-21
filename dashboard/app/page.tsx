@@ -19,10 +19,14 @@ type QueryResponse = {
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8080";
 
 const EXAMPLES = [
+  "CREATE DATABASE shop",
+  "USE shop",
   "CREATE TABLE users (id INTEGER, name TEXT)",
   "INSERT INTO users VALUES (1, 'alice')",
   "SELECT * FROM users WHERE id = 1",
   "SELECT * FROM users",
+  "CREATE TABLE audit_log (id INTEGER, name TEXT)",
+  "CREATE TRIGGER log_insert AFTER INSERT ON users INSERT INTO audit_log VALUES (NEW.id, NEW.name)",
 ];
 
 function formatValue(v: Value): string {
@@ -116,7 +120,7 @@ export default function Page() {
               cursor: "pointer",
             }}
           >
-            {ex.split(" ")[0]}
+            {ex.split(" ").slice(0, 2).join(" ")}
           </button>
         ))}
       </div>
