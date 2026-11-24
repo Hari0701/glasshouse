@@ -178,6 +178,13 @@ impl Wal {
         self.file.sync_data()?;
         Ok(seq)
     }
+
+    /// The number of operations ever durably applied (0 = empty). This is
+    /// the "current version" for time-travel queries — see db.rs's
+    /// `Database::as_of`.
+    pub fn op_count(&self) -> u64 {
+        self.next_seq
+    }
 }
 
 #[cfg(test)]

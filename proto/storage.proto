@@ -21,6 +21,11 @@ service Storage {
 
   // Inclusive range scan [start_key, end_key], ascending key order.
   rpc Range(RangeRequest) returns (RangeResponse);
+
+  // The current version: the number of insert operations ever durably
+  // applied (0 = empty database). Versions are a count of operations, not a
+  // timestamp — "AS OF VERSION 3" means "as it looked after the 3rd insert."
+  rpc CurrentVersion(CurrentVersionRequest) returns (CurrentVersionResponse);
 }
 
 message InsertRequest {
@@ -34,6 +39,13 @@ message InsertResponse {}
 
 message GetRequest {
   uint64 key = 1;
+  // Unset means "the latest value" (the common case); set (including to 0,
+  // "as of the empty database") means a real historical replay as of that
+  // version, not a cache. `optional` here (rather than a 0-means-latest
+  // sentinel) is deliberate: a sentinel can't distinguish "no AS OF clause"
+  // from "AS OF VERSION 0" — a real bug an engine-level test caught before
+  // this field existed in its current form.
+  optional uint64 as_of_version = 2;
 }
 
 message GetResponse {
@@ -44,6 +56,7 @@ message GetResponse {
 message RangeRequest {
   uint64 start_key = 1;
   uint64 end_key = 2;
+  optional uint64 as_of_version = 3; // same meaning as GetRequest.as_of_version
 }
 
 message Entry {
@@ -53,4 +66,10 @@ message Entry {
 
 message RangeResponse {
   repeated Entry entries = 1;
+}
+
+message CurrentVersionRequest {}
+
+message CurrentVersionResponse {
+  uint64 version = 1;
 }

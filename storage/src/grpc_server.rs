@@ -21,7 +21,10 @@ pub mod pb {
 }
 
 use pb::storage_server::{Storage, StorageServer};
-use pb::{Entry, GetRequest, GetResponse, InsertRequest, InsertResponse, RangeRequest, RangeResponse};
+use pb::{
+    CurrentVersionRequest, CurrentVersionResponse, Entry, GetRequest, GetResponse, InsertRequest,
+    InsertResponse, RangeRequest, RangeResponse,
+};
 
 pub struct StorageService {
     db: Arc<Mutex<Database>>,
@@ -70,11 +73,14 @@ impl Storage for StorageService {
     }
 
     async fn get(&self, request: Request<GetRequest>) -> Result<Response<GetResponse>, Status> {
-        let key = request.into_inner().key;
+        let req = request.into_inner();
         let db = Arc::clone(&self.db);
         let result = tokio::task::spawn_blocking(move || {
             let mut db = db.lock().expect("db mutex poisoned");
-            db.get(key)
+            match req.as_of_version {
+                None => db.get(req.key),
+                Some(v) => db.as_of(v)?.get(req.key),
+            }
         })
         .await
         .map_err(|e| Status::internal(format!("worker thread panicked: {e}")))?
@@ -97,7 +103,10 @@ impl Storage for StorageService {
         let db = Arc::clone(&self.db);
         let entries = tokio::task::spawn_blocking(move || {
             let mut db = db.lock().expect("db mutex poisoned");
-            db.range(req.start_key, req.end_key)
+            match req.as_of_version {
+                None => db.range(req.start_key, req.end_key),
+                Some(v) => db.as_of(v)?.range(req.start_key, req.end_key),
+            }
         })
         .await
         .map_err(|e| Status::internal(format!("worker thread panicked: {e}")))?
@@ -112,5 +121,20 @@ impl Storage for StorageService {
                 })
                 .collect(),
         }))
+    }
+
+    async fn current_version(
+        &self,
+        _request: Request<CurrentVersionRequest>,
+    ) -> Result<Response<CurrentVersionResponse>, Status> {
+        let db = Arc::clone(&self.db);
+        let version = tokio::task::spawn_blocking(move || {
+            let db = db.lock().expect("db mutex poisoned");
+            db.current_version()
+        })
+        .await
+        .map_err(|e| Status::internal(format!("worker thread panicked: {e}")))?;
+
+        Ok(Response::new(CurrentVersionResponse { version }))
     }
 }

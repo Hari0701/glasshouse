@@ -37,6 +37,7 @@ var keywords = map[string]bool{
 	"SELECT": true, "FROM": true, "WHERE": true, "INTEGER": true, "TEXT": true,
 	"DATABASE": true, "USE": true,
 	"TRIGGER": true, "AFTER": true, "ON": true, "NEW": true,
+	"AS": true, "OF": true, "VERSION": true, "SHOW": true,
 }
 
 type Lexer struct {

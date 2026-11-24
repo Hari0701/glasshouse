@@ -28,9 +28,10 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Storage_Insert_FullMethodName = "/glasshouse.storage.v1.Storage/Insert"
-	Storage_Get_FullMethodName    = "/glasshouse.storage.v1.Storage/Get"
-	Storage_Range_FullMethodName  = "/glasshouse.storage.v1.Storage/Range"
+	Storage_Insert_FullMethodName         = "/glasshouse.storage.v1.Storage/Insert"
+	Storage_Get_FullMethodName            = "/glasshouse.storage.v1.Storage/Get"
+	Storage_Range_FullMethodName          = "/glasshouse.storage.v1.Storage/Range"
+	Storage_CurrentVersion_FullMethodName = "/glasshouse.storage.v1.Storage/CurrentVersion"
 )
 
 // StorageClient is the client API for Storage service.
@@ -43,6 +44,10 @@ type StorageClient interface {
 	Get(ctx context.Context, in *GetRequest, opts ...grpc.CallOption) (*GetResponse, error)
 	// Inclusive range scan [start_key, end_key], ascending key order.
 	Range(ctx context.Context, in *RangeRequest, opts ...grpc.CallOption) (*RangeResponse, error)
+	// The current version: the number of insert operations ever durably
+	// applied (0 = empty database). Versions are a count of operations, not a
+	// timestamp — "AS OF VERSION 3" means "as it looked after the 3rd insert."
+	CurrentVersion(ctx context.Context, in *CurrentVersionRequest, opts ...grpc.CallOption) (*CurrentVersionResponse, error)
 }
 
 type storageClient struct {
@@ -83,6 +88,16 @@ func (c *storageClient) Range(ctx context.Context, in *RangeRequest, opts ...grp
 	return out, nil
 }
 
+func (c *storageClient) CurrentVersion(ctx context.Context, in *CurrentVersionRequest, opts ...grpc.CallOption) (*CurrentVersionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CurrentVersionResponse)
+	err := c.cc.Invoke(ctx, Storage_CurrentVersion_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // StorageServer is the server API for Storage service.
 // All implementations must embed UnimplementedStorageServer
 // for forward compatibility.
@@ -93,6 +108,10 @@ type StorageServer interface {
 	Get(context.Context, *GetRequest) (*GetResponse, error)
 	// Inclusive range scan [start_key, end_key], ascending key order.
 	Range(context.Context, *RangeRequest) (*RangeResponse, error)
+	// The current version: the number of insert operations ever durably
+	// applied (0 = empty database). Versions are a count of operations, not a
+	// timestamp — "AS OF VERSION 3" means "as it looked after the 3rd insert."
+	CurrentVersion(context.Context, *CurrentVersionRequest) (*CurrentVersionResponse, error)
 	mustEmbedUnimplementedStorageServer()
 }
 
@@ -111,6 +130,9 @@ func (UnimplementedStorageServer) Get(context.Context, *GetRequest) (*GetRespons
 }
 func (UnimplementedStorageServer) Range(context.Context, *RangeRequest) (*RangeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Range not implemented")
+}
+func (UnimplementedStorageServer) CurrentVersion(context.Context, *CurrentVersionRequest) (*CurrentVersionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CurrentVersion not implemented")
 }
 func (UnimplementedStorageServer) mustEmbedUnimplementedStorageServer() {}
 func (UnimplementedStorageServer) testEmbeddedByValue()                 {}
@@ -187,6 +209,24 @@ func _Storage_Range_Handler(srv interface{}, ctx context.Context, dec func(inter
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Storage_CurrentVersion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CurrentVersionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(StorageServer).CurrentVersion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Storage_CurrentVersion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(StorageServer).CurrentVersion(ctx, req.(*CurrentVersionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Storage_ServiceDesc is the grpc.ServiceDesc for Storage service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -205,6 +245,10 @@ var Storage_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Range",
 			Handler:    _Storage_Range_Handler,
+		},
+		{
+			MethodName: "CurrentVersion",
+			Handler:    _Storage_CurrentVersion_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

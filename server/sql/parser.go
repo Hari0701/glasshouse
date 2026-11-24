@@ -70,9 +70,21 @@ func (p *Parser) parseStatement() (Statement, error) {
 		return p.parseInsert()
 	case "SELECT":
 		return p.parseSelect()
+	case "SHOW":
+		return p.parseShowVersion()
 	default:
 		return nil, fmt.Errorf("unsupported statement %q at position %d", p.cur().Text, p.cur().Pos)
 	}
+}
+
+func (p *Parser) parseShowVersion() (Statement, error) {
+	if err := p.expectKeyword("SHOW"); err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("VERSION"); err != nil {
+		return nil, err
+	}
+	return ShowVersionStmt{}, nil
 }
 
 // parseCreate looks one token past CREATE to decide which of
@@ -310,6 +322,25 @@ func (p *Parser) parseSelect() (Statement, error) {
 		return nil, err
 	}
 
+	var asOfVersion *int64
+	if p.cur().Kind == TokKeyword && p.cur().Text == "AS" {
+		p.advance()
+		if err := p.expectKeyword("OF"); err != nil {
+			return nil, err
+		}
+		if err := p.expectKeyword("VERSION"); err != nil {
+			return nil, err
+		}
+		v, err := p.parseValue()
+		if err != nil {
+			return nil, err
+		}
+		if !v.IsInt {
+			return nil, fmt.Errorf("AS OF VERSION expects an integer, got a string at position %d", p.cur().Pos)
+		}
+		asOfVersion = &v.Int
+	}
+
 	var where *WhereClause
 	if p.cur().Kind == TokKeyword && p.cur().Text == "WHERE" {
 		p.advance()
@@ -327,7 +358,7 @@ func (p *Parser) parseSelect() (Statement, error) {
 		where = &WhereClause{Column: col, Value: v}
 	}
 
-	return SelectStmt{Table: table, Where: where}, nil
+	return SelectStmt{Table: table, Where: where, AsOfVersion: asOfVersion}, nil
 }
 
 func (p *Parser) parseValue() (Value, error) {

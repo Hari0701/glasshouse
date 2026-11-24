@@ -54,7 +54,16 @@ type WhereClause struct {
 type SelectStmt struct {
 	Table string
 	Where *WhereClause // nil means no WHERE clause (full scan)
+	// AsOfVersion, when non-nil, means "as the table looked after exactly
+	// this many operations" (SELECT ... AS OF VERSION n) — a real
+	// historical replay, not a cache. Nil means the current, live state.
+	AsOfVersion *int64
 }
+
+// ShowVersionStmt (SHOW VERSION) reports the current version — the number
+// of insert operations ever durably applied — so a user can know what
+// number to pass to AS OF VERSION.
+type ShowVersionStmt struct{}
 
 type CreateDatabaseStmt struct {
 	Name string
@@ -95,3 +104,4 @@ func (SelectStmt) isStatement()         {}
 func (CreateDatabaseStmt) isStatement() {}
 func (UseStmt) isStatement()            {}
 func (CreateTriggerStmt) isStatement()  {}
+func (ShowVersionStmt) isStatement()    {}

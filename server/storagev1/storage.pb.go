@@ -119,8 +119,15 @@ func (*InsertResponse) Descriptor() ([]byte, []int) {
 }
 
 type GetRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Key           uint64                 `protobuf:"varint,1,opt,name=key,proto3" json:"key,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Key   uint64                 `protobuf:"varint,1,opt,name=key,proto3" json:"key,omitempty"`
+	// Unset means "the latest value" (the common case); set (including to 0,
+	// "as of the empty database") means a real historical replay as of that
+	// version, not a cache. `optional` here (rather than a 0-means-latest
+	// sentinel) is deliberate: a sentinel can't distinguish "no AS OF clause"
+	// from "AS OF VERSION 0" — a real bug an engine-level test caught before
+	// this field existed in its current form.
+	AsOfVersion   *uint64 `protobuf:"varint,2,opt,name=as_of_version,json=asOfVersion,proto3,oneof" json:"as_of_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -158,6 +165,13 @@ func (*GetRequest) Descriptor() ([]byte, []int) {
 func (x *GetRequest) GetKey() uint64 {
 	if x != nil {
 		return x.Key
+	}
+	return 0
+}
+
+func (x *GetRequest) GetAsOfVersion() uint64 {
+	if x != nil && x.AsOfVersion != nil {
+		return *x.AsOfVersion
 	}
 	return 0
 }
@@ -218,6 +232,7 @@ type RangeRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	StartKey      uint64                 `protobuf:"varint,1,opt,name=start_key,json=startKey,proto3" json:"start_key,omitempty"`
 	EndKey        uint64                 `protobuf:"varint,2,opt,name=end_key,json=endKey,proto3" json:"end_key,omitempty"`
+	AsOfVersion   *uint64                `protobuf:"varint,3,opt,name=as_of_version,json=asOfVersion,proto3,oneof" json:"as_of_version,omitempty"` // same meaning as GetRequest.as_of_version
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -262,6 +277,13 @@ func (x *RangeRequest) GetStartKey() uint64 {
 func (x *RangeRequest) GetEndKey() uint64 {
 	if x != nil {
 		return x.EndKey
+	}
+	return 0
+}
+
+func (x *RangeRequest) GetAsOfVersion() uint64 {
+	if x != nil && x.AsOfVersion != nil {
+		return *x.AsOfVersion
 	}
 	return 0
 }
@@ -362,6 +384,86 @@ func (x *RangeResponse) GetEntries() []*Entry {
 	return nil
 }
 
+type CurrentVersionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CurrentVersionRequest) Reset() {
+	*x = CurrentVersionRequest{}
+	mi := &file_storage_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CurrentVersionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CurrentVersionRequest) ProtoMessage() {}
+
+func (x *CurrentVersionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CurrentVersionRequest.ProtoReflect.Descriptor instead.
+func (*CurrentVersionRequest) Descriptor() ([]byte, []int) {
+	return file_storage_proto_rawDescGZIP(), []int{7}
+}
+
+type CurrentVersionResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Version       uint64                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CurrentVersionResponse) Reset() {
+	*x = CurrentVersionResponse{}
+	mi := &file_storage_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CurrentVersionResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CurrentVersionResponse) ProtoMessage() {}
+
+func (x *CurrentVersionResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CurrentVersionResponse.ProtoReflect.Descriptor instead.
+func (*CurrentVersionResponse) Descriptor() ([]byte, []int) {
+	return file_storage_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *CurrentVersionResponse) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
 var File_storage_proto protoreflect.FileDescriptor
 
 const file_storage_proto_rawDesc = "" +
@@ -370,25 +472,33 @@ const file_storage_proto_rawDesc = "" +
 	"\rInsertRequest\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\x04R\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value\"\x10\n" +
-	"\x0eInsertResponse\"\x1e\n" +
+	"\x0eInsertResponse\"Y\n" +
 	"\n" +
 	"GetRequest\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\x04R\x03key\"9\n" +
+	"\x03key\x18\x01 \x01(\x04R\x03key\x12'\n" +
+	"\ras_of_version\x18\x02 \x01(\x04H\x00R\vasOfVersion\x88\x01\x01B\x10\n" +
+	"\x0e_as_of_version\"9\n" +
 	"\vGetResponse\x12\x14\n" +
 	"\x05found\x18\x01 \x01(\bR\x05found\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\fR\x05value\"D\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value\"\x7f\n" +
 	"\fRangeRequest\x12\x1b\n" +
 	"\tstart_key\x18\x01 \x01(\x04R\bstartKey\x12\x17\n" +
-	"\aend_key\x18\x02 \x01(\x04R\x06endKey\"/\n" +
+	"\aend_key\x18\x02 \x01(\x04R\x06endKey\x12'\n" +
+	"\ras_of_version\x18\x03 \x01(\x04H\x00R\vasOfVersion\x88\x01\x01B\x10\n" +
+	"\x0e_as_of_version\"/\n" +
 	"\x05Entry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\x04R\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value\"G\n" +
 	"\rRangeResponse\x126\n" +
-	"\aentries\x18\x01 \x03(\v2\x1c.glasshouse.storage.v1.EntryR\aentries2\x82\x02\n" +
+	"\aentries\x18\x01 \x03(\v2\x1c.glasshouse.storage.v1.EntryR\aentries\"\x17\n" +
+	"\x15CurrentVersionRequest\"2\n" +
+	"\x16CurrentVersionResponse\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion2\xf1\x02\n" +
 	"\aStorage\x12U\n" +
 	"\x06Insert\x12$.glasshouse.storage.v1.InsertRequest\x1a%.glasshouse.storage.v1.InsertResponse\x12L\n" +
 	"\x03Get\x12!.glasshouse.storage.v1.GetRequest\x1a\".glasshouse.storage.v1.GetResponse\x12R\n" +
-	"\x05Range\x12#.glasshouse.storage.v1.RangeRequest\x1a$.glasshouse.storage.v1.RangeResponseB\x1cZ\x1aglasshouse/proto/storagev1b\x06proto3"
+	"\x05Range\x12#.glasshouse.storage.v1.RangeRequest\x1a$.glasshouse.storage.v1.RangeResponse\x12m\n" +
+	"\x0eCurrentVersion\x12,.glasshouse.storage.v1.CurrentVersionRequest\x1a-.glasshouse.storage.v1.CurrentVersionResponseB\x1cZ\x1aglasshouse/proto/storagev1b\x06proto3"
 
 var (
 	file_storage_proto_rawDescOnce sync.Once
@@ -402,26 +512,30 @@ func file_storage_proto_rawDescGZIP() []byte {
 	return file_storage_proto_rawDescData
 }
 
-var file_storage_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_storage_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_storage_proto_goTypes = []any{
-	(*InsertRequest)(nil),  // 0: glasshouse.storage.v1.InsertRequest
-	(*InsertResponse)(nil), // 1: glasshouse.storage.v1.InsertResponse
-	(*GetRequest)(nil),     // 2: glasshouse.storage.v1.GetRequest
-	(*GetResponse)(nil),    // 3: glasshouse.storage.v1.GetResponse
-	(*RangeRequest)(nil),   // 4: glasshouse.storage.v1.RangeRequest
-	(*Entry)(nil),          // 5: glasshouse.storage.v1.Entry
-	(*RangeResponse)(nil),  // 6: glasshouse.storage.v1.RangeResponse
+	(*InsertRequest)(nil),          // 0: glasshouse.storage.v1.InsertRequest
+	(*InsertResponse)(nil),         // 1: glasshouse.storage.v1.InsertResponse
+	(*GetRequest)(nil),             // 2: glasshouse.storage.v1.GetRequest
+	(*GetResponse)(nil),            // 3: glasshouse.storage.v1.GetResponse
+	(*RangeRequest)(nil),           // 4: glasshouse.storage.v1.RangeRequest
+	(*Entry)(nil),                  // 5: glasshouse.storage.v1.Entry
+	(*RangeResponse)(nil),          // 6: glasshouse.storage.v1.RangeResponse
+	(*CurrentVersionRequest)(nil),  // 7: glasshouse.storage.v1.CurrentVersionRequest
+	(*CurrentVersionResponse)(nil), // 8: glasshouse.storage.v1.CurrentVersionResponse
 }
 var file_storage_proto_depIdxs = []int32{
 	5, // 0: glasshouse.storage.v1.RangeResponse.entries:type_name -> glasshouse.storage.v1.Entry
 	0, // 1: glasshouse.storage.v1.Storage.Insert:input_type -> glasshouse.storage.v1.InsertRequest
 	2, // 2: glasshouse.storage.v1.Storage.Get:input_type -> glasshouse.storage.v1.GetRequest
 	4, // 3: glasshouse.storage.v1.Storage.Range:input_type -> glasshouse.storage.v1.RangeRequest
-	1, // 4: glasshouse.storage.v1.Storage.Insert:output_type -> glasshouse.storage.v1.InsertResponse
-	3, // 5: glasshouse.storage.v1.Storage.Get:output_type -> glasshouse.storage.v1.GetResponse
-	6, // 6: glasshouse.storage.v1.Storage.Range:output_type -> glasshouse.storage.v1.RangeResponse
-	4, // [4:7] is the sub-list for method output_type
-	1, // [1:4] is the sub-list for method input_type
+	7, // 4: glasshouse.storage.v1.Storage.CurrentVersion:input_type -> glasshouse.storage.v1.CurrentVersionRequest
+	1, // 5: glasshouse.storage.v1.Storage.Insert:output_type -> glasshouse.storage.v1.InsertResponse
+	3, // 6: glasshouse.storage.v1.Storage.Get:output_type -> glasshouse.storage.v1.GetResponse
+	6, // 7: glasshouse.storage.v1.Storage.Range:output_type -> glasshouse.storage.v1.RangeResponse
+	8, // 8: glasshouse.storage.v1.Storage.CurrentVersion:output_type -> glasshouse.storage.v1.CurrentVersionResponse
+	5, // [5:9] is the sub-list for method output_type
+	1, // [1:5] is the sub-list for method input_type
 	1, // [1:1] is the sub-list for extension type_name
 	1, // [1:1] is the sub-list for extension extendee
 	0, // [0:1] is the sub-list for field type_name
@@ -432,13 +546,15 @@ func file_storage_proto_init() {
 	if File_storage_proto != nil {
 		return
 	}
+	file_storage_proto_msgTypes[2].OneofWrappers = []any{}
+	file_storage_proto_msgTypes[4].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_storage_proto_rawDesc), len(file_storage_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   7,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

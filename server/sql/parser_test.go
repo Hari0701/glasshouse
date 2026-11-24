@@ -192,6 +192,41 @@ func TestParseCreateTriggerAcceptsLiteralsMixedWithNewRefs(t *testing.T) {
 	}
 }
 
+func TestParseShowVersion(t *testing.T) {
+	stmt, err := Parse("SHOW VERSION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := stmt.(ShowVersionStmt); !ok {
+		t.Fatalf("expected ShowVersionStmt, got %T", stmt)
+	}
+}
+
+func TestParseSelectAsOfVersion(t *testing.T) {
+	stmt, err := Parse("SELECT * FROM users AS OF VERSION 3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := stmt.(SelectStmt)
+	if sel.AsOfVersion == nil || *sel.AsOfVersion != 3 {
+		t.Fatalf("expected AsOfVersion=3, got %+v", sel.AsOfVersion)
+	}
+}
+
+func TestParseSelectAsOfVersionWithWhere(t *testing.T) {
+	stmt, err := Parse("SELECT * FROM users AS OF VERSION 2 WHERE id = 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := stmt.(SelectStmt)
+	if sel.AsOfVersion == nil || *sel.AsOfVersion != 2 {
+		t.Fatalf("expected AsOfVersion=2, got %+v", sel.AsOfVersion)
+	}
+	if sel.Where == nil || sel.Where.Column != "id" {
+		t.Fatalf("expected a WHERE clause to still parse after AS OF VERSION, got %+v", sel.Where)
+	}
+}
+
 func TestParseRejectsUnterminatedString(t *testing.T) {
 	_, err := Parse("INSERT INTO t VALUES (1, 'oops)")
 	if err == nil {

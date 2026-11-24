@@ -24,6 +24,12 @@ type Store interface {
 	Insert(ctx context.Context, key uint64, value []byte) error
 	Get(ctx context.Context, key uint64) (value []byte, found bool, err error)
 	Range(ctx context.Context, startKey, endKey uint64) ([]Entry, error)
+	// GetAsOf/RangeAsOf/CurrentVersion back SELECT ... AS OF VERSION n: a
+	// real historical replay on the storage side (see
+	// storage/src/db.rs's Database::as_of), not a cache.
+	GetAsOf(ctx context.Context, key, version uint64) (value []byte, found bool, err error)
+	RangeAsOf(ctx context.Context, startKey, endKey, version uint64) ([]Entry, error)
+	CurrentVersion(ctx context.Context) (uint64, error)
 }
 
 // ExplainTrace is attached to every SELECT result — v0.3's "every result
@@ -88,6 +94,8 @@ func (e *Engine) Execute(ctx context.Context, src string) (*QueryResult, error) 
 		return e.execInsert(ctx, s)
 	case SelectStmt:
 		return e.execSelect(ctx, s)
+	case ShowVersionStmt:
+		return e.execShowVersion(ctx)
 	default:
 		return nil, fmt.Errorf("internal error: unhandled statement type %T", stmt)
 	}
@@ -117,6 +125,14 @@ func (e *Engine) execUse(s UseStmt) (*QueryResult, error) {
 	e.currentDB = s.Database
 	e.mu.Unlock()
 	return &QueryResult{Message: fmt.Sprintf("using database %q", s.Database)}, nil
+}
+
+func (e *Engine) execShowVersion(ctx context.Context) (*QueryResult, error) {
+	v, err := e.store.CurrentVersion(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("storage CurrentVersion failed: %w", err)
+	}
+	return &QueryResult{Message: fmt.Sprintf("current version: %d", v)}, nil
 }
 
 func (e *Engine) execCreateTable(s CreateTableStmt) (*QueryResult, error) {
@@ -269,30 +285,57 @@ func (e *Engine) execSelect(ctx context.Context, s SelectStmt) (*QueryResult, er
 		columnNames[i] = c.Name
 	}
 
+	// asOf is nil for the live, current state; non-nil (including *asOf==0,
+	// "as of the empty database") means a historical replay. Using a pointer
+	// here, not a 0-means-live uint64 sentinel, is the fix for a real bug a
+	// test caught: AS OF VERSION 0 was indistinguishable from no AS OF
+	// clause at all, so it silently returned live data instead of nothing.
+	var asOf *uint64
+	if s.AsOfVersion != nil {
+		if *s.AsOfVersion < 0 {
+			return nil, fmt.Errorf("AS OF VERSION must not be negative, got %d", *s.AsOfVersion)
+		}
+		v := uint64(*s.AsOfVersion)
+		asOf = &v
+	}
+
 	if s.Where == nil {
-		return e.fullScan(ctx, db.ID, s.Table, info, columnNames, nil)
+		return e.fullScan(ctx, db.ID, s.Table, info, columnNames, nil, asOf)
 	}
 
 	if s.Where.Column == info.Columns[0].Name {
-		return e.pointLookup(ctx, db.ID, info, columnNames, s.Where.Value)
+		return e.pointLookup(ctx, db.ID, info, columnNames, s.Where.Value, asOf)
 	}
 
-	return e.fullScan(ctx, db.ID, s.Table, info, columnNames, s.Where)
+	return e.fullScan(ctx, db.ID, s.Table, info, columnNames, s.Where, asOf)
 }
 
 // pointLookup is the "planner uses the index" path: WHERE is on the primary
 // key, so this is a single Get by the exact key, not a scan over the table.
-func (e *Engine) pointLookup(ctx context.Context, dbID uint8, info *TableInfo, columnNames []string, pkValue Value) (*QueryResult, error) {
+// asOf is 0 for "the current, live value"; non-zero means a historical
+// replay as of that version (see sql_store.go's GetAsOf doc comment).
+func (e *Engine) pointLookup(ctx context.Context, dbID uint8, info *TableInfo, columnNames []string, pkValue Value, asOf *uint64) (*QueryResult, error) {
 	if !pkValue.IsInt {
 		return nil, fmt.Errorf("primary key column %q is INTEGER, WHERE value was a string", info.Columns[0].Name)
 	}
 	key := KeyFor(dbID, info.ID, pkValue.Int)
-	data, found, err := e.store.Get(ctx, key)
+	var data []byte
+	var found bool
+	var err error
+	if asOf == nil {
+		data, found, err = e.store.Get(ctx, key)
+	} else {
+		data, found, err = e.store.GetAsOf(ctx, key, *asOf)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("storage get failed: %w", err)
 	}
+	step := fmt.Sprintf("point lookup by primary key %q (index: direct Get, no scan)", info.Columns[0].Name)
+	if asOf != nil {
+		step += fmt.Sprintf(" — as of version %d", *asOf)
+	}
 	trace := &ExplainTrace{
-		Steps:        []string{fmt.Sprintf("point lookup by primary key %q (index: direct Get, no scan)", info.Columns[0].Name)},
+		Steps:        []string{step},
 		RowsExamined: 1,
 	}
 	if !found {
@@ -309,10 +352,17 @@ func (e *Engine) pointLookup(ctx context.Context, dbID uint8, info *TableInfo, c
 
 // fullScan is the fallback path: either no WHERE clause at all, or a WHERE
 // on a non-primary-key column (which this engine has no index for — only
-// the primary key is indexed, by construction of the keyspace itself).
-func (e *Engine) fullScan(ctx context.Context, dbID uint8, table string, info *TableInfo, columnNames []string, where *WhereClause) (*QueryResult, error) {
+// the primary key is indexed, by construction of the keyspace itself). asOf
+// is 0 for the live state, non-zero for a historical replay (see pointLookup).
+func (e *Engine) fullScan(ctx context.Context, dbID uint8, table string, info *TableInfo, columnNames []string, where *WhereClause, asOf *uint64) (*QueryResult, error) {
 	start, end := TableKeyRange(dbID, info.ID)
-	entries, err := e.store.Range(ctx, start, end)
+	var entries []Entry
+	var err error
+	if asOf == nil {
+		entries, err = e.store.Range(ctx, start, end)
+	} else {
+		entries, err = e.store.RangeAsOf(ctx, start, end, *asOf)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("storage range scan failed: %w", err)
 	}
@@ -341,7 +391,11 @@ func (e *Engine) fullScan(ctx context.Context, dbID uint8, table string, info *T
 		}
 	}
 
-	steps := []string{fmt.Sprintf("full table scan over all rows of %q (no usable index: scan matches every row)", table)}
+	scanStep := fmt.Sprintf("full table scan over all rows of %q (no usable index: scan matches every row)", table)
+	if asOf != nil {
+		scanStep += fmt.Sprintf(" — as of version %d", *asOf)
+	}
+	steps := []string{scanStep}
 	if where != nil {
 		steps = append(steps, fmt.Sprintf("filtered %d rows down to %d by predicate %s = %s", len(entries), len(rows), where.Column, formatValue(where.Value)))
 	}

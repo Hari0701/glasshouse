@@ -74,3 +74,39 @@ func (c *Client) Range(ctx context.Context, startKey, endKey uint64) ([]Entry, e
 	}
 	return out, nil
 }
+
+// GetAsOf looks up key as it stood after exactly `version` operations had
+// been durably applied (including version 0, the empty database) — a real
+// historical replay on the server, not a cache (see storage/src/db.rs's
+// Database::as_of). The request field is a pointer (proto3 `optional`), not
+// a 0-means-latest sentinel, specifically so version 0 is addressable.
+func (c *Client) GetAsOf(ctx context.Context, key, version uint64) (value []byte, found bool, err error) {
+	resp, err := c.api.Get(ctx, &storagev1.GetRequest{Key: key, AsOfVersion: &version})
+	if err != nil {
+		return nil, false, err
+	}
+	return resp.Value, resp.Found, nil
+}
+
+// RangeAsOf is Range, but as of a historical version — see GetAsOf.
+func (c *Client) RangeAsOf(ctx context.Context, startKey, endKey, version uint64) ([]Entry, error) {
+	resp, err := c.api.Range(ctx, &storagev1.RangeRequest{StartKey: startKey, EndKey: endKey, AsOfVersion: &version})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Entry, len(resp.Entries))
+	for i, e := range resp.Entries {
+		out[i] = Entry{Key: e.Key, Value: e.Value}
+	}
+	return out, nil
+}
+
+// CurrentVersion returns the number of insert operations ever durably
+// applied (0 = empty database) — what "AS OF VERSION N" counts against.
+func (c *Client) CurrentVersion(ctx context.Context) (uint64, error) {
+	resp, err := c.api.CurrentVersion(ctx, &storagev1.CurrentVersionRequest{})
+	if err != nil {
+		return 0, err
+	}
+	return resp.Version, nil
+}

@@ -222,3 +222,96 @@ func TestRandomizedAgainstReference(t *testing.T) {
 		}
 	}
 }
+
+func TestAsOfVersionAgainstRealRustServer(t *testing.T) {
+	bin := buildRustServer(t)
+	port := freePort(t)
+	walPath := filepath.Join(t.TempDir(), "as-of-client-test.wal")
+
+	_, cleanup := startServer(t, bin, walPath, port)
+	defer cleanup()
+
+	client, err := Dial(fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	ctx := context.Background()
+
+	v, err := client.CurrentVersion(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v != 0 {
+		t.Fatalf("expected version 0 on an empty server, got %d", v)
+	}
+
+	if err := client.Insert(ctx, 1, val(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Insert(ctx, 2, val(2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Insert(ctx, 1, val(99)); err != nil {
+		t.Fatal(err) // overwrite of key 1
+	}
+
+	v, err = client.CurrentVersion(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v != 3 {
+		t.Fatalf("expected version 3 after 3 inserts, got %d", v)
+	}
+
+	// As of version 0 (the empty database, the real edge case a bug was
+	// once hiding behind a 0-means-latest sentinel): nothing exists.
+	_, found, err := client.GetAsOf(ctx, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found {
+		t.Fatal("expected key 1 to not exist as of version 0 (the empty database)")
+	}
+
+	// As of version 1: only the first insert (key 1 = val(1)) happened.
+	data, found, err := client.GetAsOf(ctx, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || string(data) != string(val(1)) {
+		t.Fatalf("expected key 1 = val(1) as of version 1, got found=%v data=%v", found, data)
+	}
+	_, found, err = client.GetAsOf(ctx, 2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found {
+		t.Fatal("expected key 2 to not exist yet as of version 1")
+	}
+
+	// As of version 2: both keys exist, key 1 still has its original value
+	// (the overwrite hadn't happened yet).
+	entries, err := client.RangeAsOf(ctx, 0, 1<<40, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 entries as of version 2, got %d", len(entries))
+	}
+	for _, e := range entries {
+		if e.Key == 1 && string(e.Value) != string(val(1)) {
+			t.Fatalf("expected key 1's historical value (pre-overwrite) as of version 2, got %v", e.Value)
+		}
+	}
+
+	// The live value reflects the overwrite; history does not.
+	liveData, _, err := client.Get(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(liveData) != string(val(99)) {
+		t.Fatalf("expected the live value to be the overwrite val(99), got %v", liveData)
+	}
+}
