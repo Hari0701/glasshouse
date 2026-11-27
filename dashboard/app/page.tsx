@@ -27,6 +27,8 @@ const EXAMPLES = [
   "SELECT * FROM users",
   "CREATE TABLE audit_log (id INTEGER, name TEXT)",
   "CREATE TRIGGER log_insert AFTER INSERT ON users INSERT INTO audit_log VALUES (NEW.id, NEW.name)",
+  "SHOW VERSION",
+  "SELECT * FROM users AS OF VERSION 1",
 ];
 
 function formatValue(v: Value): string {

@@ -57,10 +57,25 @@ Build a thin vertical slice first, then widen it. Do not start a version before 
   at most one column, no `UPDATE`/`DELETE`, no joins, no secondary indexes — all real future work,
   not silently assumed solved.
 
-## v0.4: Versions and intelligence (Rust, Python)
-- Versioned storage and time-travel queries.
-- Python estimator service with feedback from real queries.
+## v0.4: Versions and intelligence (Rust, Python) — IN PROGRESS
+- Versioned storage and time-travel queries. — DONE
+- Python estimator service with feedback from real queries. — not started
 - Exit: published comparison of estimates vs actual row counts on a fixed workload, including where it loses.
+- Built (versioning/time-travel): `storage/src/db.rs`'s `Database::as_of(version)` — a genuine
+  replay of the WAL up to that operation count into a fresh, separate in-memory tree, not a cached
+  snapshot (same O(history) tradeoff already flagged for crash recovery). `current_version()`
+  reports the operation count. New gRPC `CurrentVersion` RPC, `as_of_version` added to Get/Range.
+  SQL: `SELECT ... AS OF VERSION n` (both point lookup and full scan honor it, and say so in the
+  explain trace) and `SHOW VERSION`. A real bug was caught by a test, not assumed away:
+  `AS OF VERSION 0` was indistinguishable from no `AS OF` clause under a 0-means-latest sentinel,
+  so it silently returned live data — fixed by making `as_of_version` a proto3 `optional` field
+  (`Option<u64>` in Rust, `*uint64` in Go) instead of overloading zero, end to end from the wire up
+  through the SQL engine. Verified against the real Rust server over real gRPC. 14 new tests.
+  Known gap, honestly stated: versioning only has inserts to version (no UPDATE/DELETE exist yet),
+  so "time travel" today means "which rows existed by version N," not full row-history diffing —
+  real future work once UPDATE/DELETE land.
+- Not yet built: the Python estimator service and its published comparison (the actual exit
+  criterion) — next.
 
 ## v0.5: Transactions and benchmarks
 - Basic ACID transactions with a simple concurrency model.
