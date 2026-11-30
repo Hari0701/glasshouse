@@ -57,10 +57,10 @@ Build a thin vertical slice first, then widen it. Do not start a version before 
   at most one column, no `UPDATE`/`DELETE`, no joins, no secondary indexes — all real future work,
   not silently assumed solved.
 
-## v0.4: Versions and intelligence (Rust, Python) — IN PROGRESS
+## v0.4: Versions and intelligence (Rust, Python) — DONE
 - Versioned storage and time-travel queries. — DONE
-- Python estimator service with feedback from real queries. — not started
-- Exit: published comparison of estimates vs actual row counts on a fixed workload, including where it loses.
+- Python estimator service with feedback from real queries. — DONE
+- Exit: published comparison of estimates vs actual row counts on a fixed workload, including where it loses. — DONE: [`benchmarks/estimator-comparison.md`](../benchmarks/estimator-comparison.md)
 - Built (versioning/time-travel): `storage/src/db.rs`'s `Database::as_of(version)` — a genuine
   replay of the WAL up to that operation count into a fresh, separate in-memory tree, not a cached
   snapshot (same O(history) tradeoff already flagged for crash recovery). `current_version()`
@@ -74,8 +74,24 @@ Build a thin vertical slice first, then widen it. Do not start a version before 
   Known gap, honestly stated: versioning only has inserts to version (no UPDATE/DELETE exist yet),
   so "time travel" today means "which rows existed by version N," not full row-history diffing —
   real future work once UPDATE/DELETE land.
-- Not yet built: the Python estimator service and its published comparison (the actual exit
-  criterion) — next.
+- Built (estimator): `intelligence/estimator.py` — an online learner that tracks a running mean
+  of observed `actual_rows` per `(table, column, value)` from real query feedback, falling back to
+  that column's overall average (not a global constant) for a never-seen value, with
+  `static_estimate()` implementing the documented stats-free baseline (a fixed 10% selectivity —
+  what the Go planner assumes with this service down). `intelligence/service.py` is a stdlib-only
+  HTTP wrapper (`/estimate`, `/feedback`, `/health`) — no framework dependency to install. 14
+  Python tests (8 unit, 6 real end-to-end HTTP). The actual exit criterion,
+  `benchmarks/estimator_comparison.py`: a fixed, seeded 2,000-query workload against a synthetic
+  Zipfian-distributed column, evaluated online (predict, then learn, exactly as it would run for
+  real) and reported split cold (first time a value is queried: learned MAE 9,980.9 vs static
+  7,169.3 — **learned loses here, honestly reported**) vs warm (seen before: learned MAE 0.0 vs
+  static 8,756.9) vs all queries (learned wins overall, 99.8 vs 8,741.0 MAE). Full report:
+  [`benchmarks/estimator-comparison.md`](../benchmarks/estimator-comparison.md).
+  Known gaps, stated: not yet wired into the Go engine (`fullScan` doesn't call it — the next
+  integration step), no persistence across restarts, equality-only (no ranges or multi-column
+  correlation), and the benchmark's "warm" number is too good because its synthetic table doesn't
+  change during the run — a real table's drift between observation and next query would add some
+  warm error too.
 
 ## v0.5: Transactions and benchmarks
 - Basic ACID transactions with a simple concurrency model.
