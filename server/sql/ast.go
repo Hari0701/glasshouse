@@ -65,6 +65,19 @@ type SelectStmt struct {
 // number to pass to AS OF VERSION.
 type ShowVersionStmt struct{}
 
+// BeginStmt (BEGIN) opens a transaction: subsequent INSERT/SELECT on this
+// connection operate inside it until COMMIT or ROLLBACK (v0.5's "simple
+// concurrency model" — only one transaction open at a time, server-wide).
+type BeginStmt struct{}
+
+// CommitStmt (COMMIT) durably applies the open transaction's writes as one
+// atomic batch.
+type CommitStmt struct{}
+
+// RollbackStmt (ROLLBACK) discards the open transaction's writes. Nothing
+// durable was ever written, so there is nothing to undo.
+type RollbackStmt struct{}
+
 type CreateDatabaseStmt struct {
 	Name string
 }
@@ -105,3 +118,6 @@ func (CreateDatabaseStmt) isStatement() {}
 func (UseStmt) isStatement()            {}
 func (CreateTriggerStmt) isStatement()  {}
 func (ShowVersionStmt) isStatement()    {}
+func (BeginStmt) isStatement()          {}
+func (CommitStmt) isStatement()         {}
+func (RollbackStmt) isStatement()       {}

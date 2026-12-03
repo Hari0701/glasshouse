@@ -13,7 +13,9 @@ package glasshouse.storage.v1;
 option go_package = "glasshouse/proto/storagev1";
 
 service Storage {
-  // Insert or overwrite a key. Durable (fsync'd) by the time this returns.
+  // Insert or overwrite a key. Durable (fsync'd) by the time this returns,
+  // UNLESS txn_id is set — then it's buffered in that transaction and only
+  // becomes durable (and visible to anyone else) at Commit.
   rpc Insert(InsertRequest) returns (InsertResponse);
 
   // Point lookup. found=false means the key does not exist.
@@ -26,6 +28,17 @@ service Storage {
   // applied (0 = empty database). Versions are a count of operations, not a
   // timestamp — "AS OF VERSION 3" means "as it looked after the 3rd insert."
   rpc CurrentVersion(CurrentVersionRequest) returns (CurrentVersionResponse);
+
+  // v0.5's "simple concurrency model": only one transaction may be open at
+  // a time across the whole server (Begin fails if one already is) — see
+  // docs/decisions.md for why this scope cut is deliberate, not an
+  // oversight. Insert/Get/Range with txn_id set operate inside it
+  // (read-your-own-writes for Get/Range); Commit durably applies every
+  // buffered write as one atomic batch, Rollback discards it with zero
+  // durability footprint.
+  rpc Begin(BeginRequest) returns (BeginResponse);
+  rpc Commit(CommitRequest) returns (CommitResponse);
+  rpc Rollback(RollbackRequest) returns (RollbackResponse);
 }
 
 message InsertRequest {
@@ -33,6 +46,7 @@ message InsertRequest {
   bytes value = 2; // must be exactly storage::page::VALUE_SIZE bytes today (256
                     // as of v0.3) — a real API would not have this restriction
                     // once variable-length slotted pages land; tracked, not hidden.
+  optional uint64 txn_id = 3; // set: buffer in this transaction. Unset: autocommit.
 }
 
 message InsertResponse {}
@@ -46,6 +60,11 @@ message GetRequest {
   // from "AS OF VERSION 0" — a real bug an engine-level test caught before
   // this field existed in its current form.
   optional uint64 as_of_version = 2;
+  // Set: read this transaction's own view (its buffered writes merged over
+  // the committed database). Mutually exclusive with as_of_version in this
+  // scope — reading historically inside an open transaction isn't supported
+  // yet, a stated cut, not an oversight.
+  optional uint64 txn_id = 3;
 }
 
 message GetResponse {
@@ -57,6 +76,7 @@ message RangeRequest {
   uint64 start_key = 1;
   uint64 end_key = 2;
   optional uint64 as_of_version = 3; // same meaning as GetRequest.as_of_version
+  optional uint64 txn_id = 4; // same meaning as GetRequest.txn_id
 }
 
 message Entry {
@@ -73,3 +93,21 @@ message CurrentVersionRequest {}
 message CurrentVersionResponse {
   uint64 version = 1;
 }
+
+message BeginRequest {}
+
+message BeginResponse {
+  uint64 txn_id = 1;
+}
+
+message CommitRequest {
+  uint64 txn_id = 1;
+}
+
+message CommitResponse {}
+
+message RollbackRequest {
+  uint64 txn_id = 1;
+}
+
+message RollbackResponse {}

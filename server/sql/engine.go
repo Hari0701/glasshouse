@@ -30,6 +30,16 @@ type Store interface {
 	GetAsOf(ctx context.Context, key, version uint64) (value []byte, found bool, err error)
 	RangeAsOf(ctx context.Context, startKey, endKey, version uint64) ([]Entry, error)
 	CurrentVersion(ctx context.Context) (uint64, error)
+	// BeginTxn/InsertTxn/GetTxn/RangeTxn/CommitTxn/RollbackTxn back
+	// BEGIN/COMMIT/ROLLBACK — v0.5's "simple concurrency model" (see
+	// storage/src/grpc_server.rs's doc comment): only one transaction open
+	// at a time, server-wide.
+	BeginTxn(ctx context.Context) (txnID uint64, err error)
+	InsertTxn(ctx context.Context, txnID, key uint64, value []byte) error
+	GetTxn(ctx context.Context, txnID, key uint64) (value []byte, found bool, err error)
+	RangeTxn(ctx context.Context, txnID, startKey, endKey uint64) ([]Entry, error)
+	CommitTxn(ctx context.Context, txnID uint64) error
+	RollbackTxn(ctx context.Context, txnID uint64) error
 }
 
 // ExplainTrace is attached to every SELECT result — v0.3's "every result
@@ -70,6 +80,10 @@ type Engine struct {
 
 	mu        sync.Mutex
 	currentDB string
+	// openTxn is nil in autocommit mode (the default); set between BEGIN and
+	// COMMIT/ROLLBACK. While set, every INSERT/SELECT routes through the
+	// store's *Txn methods instead of the plain ones.
+	openTxn *uint64
 }
 
 func NewEngine(catalog *Catalog, store Store) *Engine {
@@ -96,6 +110,12 @@ func (e *Engine) Execute(ctx context.Context, src string) (*QueryResult, error) 
 		return e.execSelect(ctx, s)
 	case ShowVersionStmt:
 		return e.execShowVersion(ctx)
+	case BeginStmt:
+		return e.execBegin(ctx)
+	case CommitStmt:
+		return e.execCommit(ctx)
+	case RollbackStmt:
+		return e.execRollback(ctx)
 	default:
 		return nil, fmt.Errorf("internal error: unhandled statement type %T", stmt)
 	}
@@ -133,6 +153,48 @@ func (e *Engine) execShowVersion(ctx context.Context) (*QueryResult, error) {
 		return nil, fmt.Errorf("storage CurrentVersion failed: %w", err)
 	}
 	return &QueryResult{Message: fmt.Sprintf("current version: %d", v)}, nil
+}
+
+func (e *Engine) execBegin(ctx context.Context) (*QueryResult, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.openTxn != nil {
+		return nil, fmt.Errorf("a transaction is already open on this connection (id %d); COMMIT or ROLLBACK it first", *e.openTxn)
+	}
+	id, err := e.store.BeginTxn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("BEGIN failed: %w", err)
+	}
+	e.openTxn = &id
+	return &QueryResult{Message: fmt.Sprintf("transaction %d started", id)}, nil
+}
+
+func (e *Engine) execCommit(ctx context.Context) (*QueryResult, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.openTxn == nil {
+		return nil, fmt.Errorf("no transaction is open; nothing to COMMIT")
+	}
+	id := *e.openTxn
+	if err := e.store.CommitTxn(ctx, id); err != nil {
+		return nil, fmt.Errorf("COMMIT failed: %w", err)
+	}
+	e.openTxn = nil
+	return &QueryResult{Message: fmt.Sprintf("transaction %d committed", id)}, nil
+}
+
+func (e *Engine) execRollback(ctx context.Context) (*QueryResult, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.openTxn == nil {
+		return nil, fmt.Errorf("no transaction is open; nothing to ROLLBACK")
+	}
+	id := *e.openTxn
+	if err := e.store.RollbackTxn(ctx, id); err != nil {
+		return nil, fmt.Errorf("ROLLBACK failed: %w", err)
+	}
+	e.openTxn = nil
+	return &QueryResult{Message: fmt.Sprintf("transaction %d rolled back", id)}, nil
 }
 
 func (e *Engine) execCreateTable(s CreateTableStmt) (*QueryResult, error) {
@@ -198,6 +260,40 @@ func (e *Engine) execInsert(ctx context.Context, s InsertStmt) (*QueryResult, er
 // cascaded INSERT action — both need the identical validate/encode/dedupe
 // logic, and both must fire any further AFTER INSERT triggers registered on
 // the table they wrote to (so trigger chains work, not just one level).
+// storeGet/storeInsert/storeRange route through the open transaction (if
+// any) instead of the plain autocommit path — the single place that
+// decision is made, so insertRow/pointLookup/fullScan don't each need to
+// know about transactions.
+func (e *Engine) storeGet(ctx context.Context, key uint64) ([]byte, bool, error) {
+	e.mu.Lock()
+	txn := e.openTxn
+	e.mu.Unlock()
+	if txn != nil {
+		return e.store.GetTxn(ctx, *txn, key)
+	}
+	return e.store.Get(ctx, key)
+}
+
+func (e *Engine) storeInsert(ctx context.Context, key uint64, value []byte) error {
+	e.mu.Lock()
+	txn := e.openTxn
+	e.mu.Unlock()
+	if txn != nil {
+		return e.store.InsertTxn(ctx, *txn, key, value)
+	}
+	return e.store.Insert(ctx, key, value)
+}
+
+func (e *Engine) storeRange(ctx context.Context, start, end uint64) ([]Entry, error) {
+	e.mu.Lock()
+	txn := e.openTxn
+	e.mu.Unlock()
+	if txn != nil {
+		return e.store.RangeTxn(ctx, *txn, start, end)
+	}
+	return e.store.Range(ctx, start, end)
+}
+
 func (e *Engine) insertRow(ctx context.Context, dbName, table string, values []Value) error {
 	info, err := e.catalog.Table(dbName, table)
 	if err != nil {
@@ -223,12 +319,12 @@ func (e *Engine) insertRow(ctx context.Context, dbName, table string, values []V
 	// column[0] is always the primary key; a repeated value must be
 	// rejected, matching a real SQL PRIMARY KEY, not silently overwrite the
 	// existing row (found by the randomized SQLite-comparison test).
-	if _, found, err := e.store.Get(ctx, key); err != nil {
+	if _, found, err := e.storeGet(ctx, key); err != nil {
 		return fmt.Errorf("storage get failed: %w", err)
 	} else if found {
 		return fmt.Errorf("duplicate primary key value %s for table %q", formatValue(values[0]), table)
 	}
-	if err := e.store.Insert(ctx, key, row[:]); err != nil {
+	if err := e.storeInsert(ctx, key, row[:]); err != nil {
 		return fmt.Errorf("storage insert failed: %w", err)
 	}
 
@@ -298,6 +394,14 @@ func (e *Engine) execSelect(ctx context.Context, s SelectStmt) (*QueryResult, er
 		v := uint64(*s.AsOfVersion)
 		asOf = &v
 	}
+	if asOf != nil {
+		e.mu.Lock()
+		hasTxn := e.openTxn != nil
+		e.mu.Unlock()
+		if hasTxn {
+			return nil, fmt.Errorf("AS OF VERSION is not supported inside an open transaction (read historically outside BEGIN/COMMIT)")
+		}
+	}
 
 	if s.Where == nil {
 		return e.fullScan(ctx, db.ID, s.Table, info, columnNames, nil, asOf)
@@ -323,7 +427,7 @@ func (e *Engine) pointLookup(ctx context.Context, dbID uint8, info *TableInfo, c
 	var found bool
 	var err error
 	if asOf == nil {
-		data, found, err = e.store.Get(ctx, key)
+		data, found, err = e.storeGet(ctx, key)
 	} else {
 		data, found, err = e.store.GetAsOf(ctx, key, *asOf)
 	}
@@ -359,7 +463,7 @@ func (e *Engine) fullScan(ctx context.Context, dbID uint8, table string, info *T
 	var entries []Entry
 	var err error
 	if asOf == nil {
-		entries, err = e.store.Range(ctx, start, end)
+		entries, err = e.storeRange(ctx, start, end)
 	} else {
 		entries, err = e.store.RangeAsOf(ctx, start, end, *asOf)
 	}

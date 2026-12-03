@@ -315,3 +315,94 @@ func TestAsOfVersionAgainstRealRustServer(t *testing.T) {
 		t.Fatalf("expected the live value to be the overwrite val(99), got %v", liveData)
 	}
 }
+
+func TestTransactionsAgainstRealRustServer(t *testing.T) {
+	bin := buildRustServer(t)
+	port := freePort(t)
+	walPath := filepath.Join(t.TempDir(), "txn-client-test.wal")
+
+	_, cleanup := startServer(t, bin, walPath, port)
+	defer cleanup()
+
+	client, err := Dial(fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	ctx := context.Background()
+
+	// Commit: both writes become visible together.
+	txnID, err := client.BeginTxn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.InsertTxn(ctx, txnID, 1, val(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.InsertTxn(ctx, txnID, 2, val(2)); err != nil {
+		t.Fatal(err)
+	}
+	// Not visible to a plain (non-transactional) read yet.
+	if _, found, err := client.Get(ctx, 1); err != nil {
+		t.Fatal(err)
+	} else if found {
+		t.Fatal("expected key 1 to be invisible outside the transaction before commit")
+	}
+	// But visible inside the transaction itself (read-your-own-writes).
+	if data, found, err := client.GetTxn(ctx, txnID, 1); err != nil {
+		t.Fatal(err)
+	} else if !found || string(data) != string(val(1)) {
+		t.Fatalf("expected the transaction to see its own uncommitted write, got found=%v data=%v", found, data)
+	}
+	if err := client.CommitTxn(ctx, txnID); err != nil {
+		t.Fatal(err)
+	}
+	if data, found, err := client.Get(ctx, 1); err != nil {
+		t.Fatal(err)
+	} else if !found || string(data) != string(val(1)) {
+		t.Fatalf("expected key 1 visible after commit, got found=%v data=%v", found, data)
+	}
+	if data, found, err := client.Get(ctx, 2); err != nil {
+		t.Fatal(err)
+	} else if !found || string(data) != string(val(2)) {
+		t.Fatalf("expected key 2 visible after commit, got found=%v data=%v", found, data)
+	}
+
+	// Rollback: nothing durable, nothing visible.
+	txnID2, err := client.BeginTxn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.InsertTxn(ctx, txnID2, 3, val(3)); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.RollbackTxn(ctx, txnID2); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := client.Get(ctx, 3); err != nil {
+		t.Fatal(err)
+	} else if found {
+		t.Fatal("expected key 3 to not exist after rollback")
+	}
+
+	// Simple concurrency model: a second Begin while one is open is rejected.
+	txnID3, err := client.BeginTxn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.BeginTxn(ctx); err == nil {
+		t.Fatal("expected a second Begin to fail while a transaction is already open")
+	}
+	// An autocommit insert is rejected too, while one is open.
+	if err := client.Insert(ctx, 4, val(4)); err == nil {
+		t.Fatal("expected an autocommit insert to fail while a transaction is open")
+	}
+	if err := client.RollbackTxn(ctx, txnID3); err != nil {
+		t.Fatal(err)
+	}
+	// Now autocommit works again.
+	if err := client.Insert(ctx, 4, val(4)); err != nil {
+		t.Fatal(err)
+	}
+}

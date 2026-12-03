@@ -227,6 +227,22 @@ func TestParseSelectAsOfVersionWithWhere(t *testing.T) {
 	}
 }
 
+func TestParseBeginCommitRollback(t *testing.T) {
+	for src, want := range map[string]Statement{
+		"BEGIN":    BeginStmt{},
+		"COMMIT":   CommitStmt{},
+		"ROLLBACK": RollbackStmt{},
+	} {
+		stmt, err := Parse(src)
+		if err != nil {
+			t.Fatalf("%s: %v", src, err)
+		}
+		if stmt != want {
+			t.Fatalf("%s: expected %T, got %T", src, want, stmt)
+		}
+	}
+}
+
 func TestParseRejectsUnterminatedString(t *testing.T) {
 	_, err := Parse("INSERT INTO t VALUES (1, 'oops)")
 	if err == nil {

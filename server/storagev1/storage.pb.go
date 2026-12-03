@@ -31,9 +31,12 @@ const (
 )
 
 type InsertRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Key           uint64                 `protobuf:"varint,1,opt,name=key,proto3" json:"key,omitempty"`
-	Value         []byte                 `protobuf:"bytes,2,opt,name=value,proto3" json:"value,omitempty"` // must be exactly storage::page::VALUE_SIZE bytes today (256
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Key   uint64                 `protobuf:"varint,1,opt,name=key,proto3" json:"key,omitempty"`
+	Value []byte                 `protobuf:"bytes,2,opt,name=value,proto3" json:"value,omitempty"` // must be exactly storage::page::VALUE_SIZE bytes today (256
+	// as of v0.3) — a real API would not have this restriction
+	// once variable-length slotted pages land; tracked, not hidden.
+	TxnId         *uint64 `protobuf:"varint,3,opt,name=txn_id,json=txnId,proto3,oneof" json:"txn_id,omitempty"` // set: buffer in this transaction. Unset: autocommit.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -82,6 +85,13 @@ func (x *InsertRequest) GetValue() []byte {
 	return nil
 }
 
+func (x *InsertRequest) GetTxnId() uint64 {
+	if x != nil && x.TxnId != nil {
+		return *x.TxnId
+	}
+	return 0
+}
+
 type InsertResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -127,7 +137,12 @@ type GetRequest struct {
 	// sentinel) is deliberate: a sentinel can't distinguish "no AS OF clause"
 	// from "AS OF VERSION 0" — a real bug an engine-level test caught before
 	// this field existed in its current form.
-	AsOfVersion   *uint64 `protobuf:"varint,2,opt,name=as_of_version,json=asOfVersion,proto3,oneof" json:"as_of_version,omitempty"`
+	AsOfVersion *uint64 `protobuf:"varint,2,opt,name=as_of_version,json=asOfVersion,proto3,oneof" json:"as_of_version,omitempty"`
+	// Set: read this transaction's own view (its buffered writes merged over
+	// the committed database). Mutually exclusive with as_of_version in this
+	// scope — reading historically inside an open transaction isn't supported
+	// yet, a stated cut, not an oversight.
+	TxnId         *uint64 `protobuf:"varint,3,opt,name=txn_id,json=txnId,proto3,oneof" json:"txn_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -172,6 +187,13 @@ func (x *GetRequest) GetKey() uint64 {
 func (x *GetRequest) GetAsOfVersion() uint64 {
 	if x != nil && x.AsOfVersion != nil {
 		return *x.AsOfVersion
+	}
+	return 0
+}
+
+func (x *GetRequest) GetTxnId() uint64 {
+	if x != nil && x.TxnId != nil {
+		return *x.TxnId
 	}
 	return 0
 }
@@ -233,6 +255,7 @@ type RangeRequest struct {
 	StartKey      uint64                 `protobuf:"varint,1,opt,name=start_key,json=startKey,proto3" json:"start_key,omitempty"`
 	EndKey        uint64                 `protobuf:"varint,2,opt,name=end_key,json=endKey,proto3" json:"end_key,omitempty"`
 	AsOfVersion   *uint64                `protobuf:"varint,3,opt,name=as_of_version,json=asOfVersion,proto3,oneof" json:"as_of_version,omitempty"` // same meaning as GetRequest.as_of_version
+	TxnId         *uint64                `protobuf:"varint,4,opt,name=txn_id,json=txnId,proto3,oneof" json:"txn_id,omitempty"`                     // same meaning as GetRequest.txn_id
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -284,6 +307,13 @@ func (x *RangeRequest) GetEndKey() uint64 {
 func (x *RangeRequest) GetAsOfVersion() uint64 {
 	if x != nil && x.AsOfVersion != nil {
 		return *x.AsOfVersion
+	}
+	return 0
+}
+
+func (x *RangeRequest) GetTxnId() uint64 {
+	if x != nil && x.TxnId != nil {
+		return *x.TxnId
 	}
 	return 0
 }
@@ -464,28 +494,274 @@ func (x *CurrentVersionResponse) GetVersion() uint64 {
 	return 0
 }
 
+type BeginRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BeginRequest) Reset() {
+	*x = BeginRequest{}
+	mi := &file_storage_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BeginRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BeginRequest) ProtoMessage() {}
+
+func (x *BeginRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BeginRequest.ProtoReflect.Descriptor instead.
+func (*BeginRequest) Descriptor() ([]byte, []int) {
+	return file_storage_proto_rawDescGZIP(), []int{9}
+}
+
+type BeginResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TxnId         uint64                 `protobuf:"varint,1,opt,name=txn_id,json=txnId,proto3" json:"txn_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BeginResponse) Reset() {
+	*x = BeginResponse{}
+	mi := &file_storage_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BeginResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BeginResponse) ProtoMessage() {}
+
+func (x *BeginResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BeginResponse.ProtoReflect.Descriptor instead.
+func (*BeginResponse) Descriptor() ([]byte, []int) {
+	return file_storage_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *BeginResponse) GetTxnId() uint64 {
+	if x != nil {
+		return x.TxnId
+	}
+	return 0
+}
+
+type CommitRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TxnId         uint64                 `protobuf:"varint,1,opt,name=txn_id,json=txnId,proto3" json:"txn_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CommitRequest) Reset() {
+	*x = CommitRequest{}
+	mi := &file_storage_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommitRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommitRequest) ProtoMessage() {}
+
+func (x *CommitRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommitRequest.ProtoReflect.Descriptor instead.
+func (*CommitRequest) Descriptor() ([]byte, []int) {
+	return file_storage_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *CommitRequest) GetTxnId() uint64 {
+	if x != nil {
+		return x.TxnId
+	}
+	return 0
+}
+
+type CommitResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CommitResponse) Reset() {
+	*x = CommitResponse{}
+	mi := &file_storage_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommitResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommitResponse) ProtoMessage() {}
+
+func (x *CommitResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommitResponse.ProtoReflect.Descriptor instead.
+func (*CommitResponse) Descriptor() ([]byte, []int) {
+	return file_storage_proto_rawDescGZIP(), []int{12}
+}
+
+type RollbackRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TxnId         uint64                 `protobuf:"varint,1,opt,name=txn_id,json=txnId,proto3" json:"txn_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RollbackRequest) Reset() {
+	*x = RollbackRequest{}
+	mi := &file_storage_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RollbackRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RollbackRequest) ProtoMessage() {}
+
+func (x *RollbackRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RollbackRequest.ProtoReflect.Descriptor instead.
+func (*RollbackRequest) Descriptor() ([]byte, []int) {
+	return file_storage_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *RollbackRequest) GetTxnId() uint64 {
+	if x != nil {
+		return x.TxnId
+	}
+	return 0
+}
+
+type RollbackResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RollbackResponse) Reset() {
+	*x = RollbackResponse{}
+	mi := &file_storage_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RollbackResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RollbackResponse) ProtoMessage() {}
+
+func (x *RollbackResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RollbackResponse.ProtoReflect.Descriptor instead.
+func (*RollbackResponse) Descriptor() ([]byte, []int) {
+	return file_storage_proto_rawDescGZIP(), []int{14}
+}
+
 var File_storage_proto protoreflect.FileDescriptor
 
 const file_storage_proto_rawDesc = "" +
 	"\n" +
-	"\rstorage.proto\x12\x15glasshouse.storage.v1\"7\n" +
+	"\rstorage.proto\x12\x15glasshouse.storage.v1\"^\n" +
 	"\rInsertRequest\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\x04R\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\fR\x05value\"\x10\n" +
-	"\x0eInsertResponse\"Y\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value\x12\x1a\n" +
+	"\x06txn_id\x18\x03 \x01(\x04H\x00R\x05txnId\x88\x01\x01B\t\n" +
+	"\a_txn_id\"\x10\n" +
+	"\x0eInsertResponse\"\x80\x01\n" +
 	"\n" +
 	"GetRequest\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\x04R\x03key\x12'\n" +
-	"\ras_of_version\x18\x02 \x01(\x04H\x00R\vasOfVersion\x88\x01\x01B\x10\n" +
-	"\x0e_as_of_version\"9\n" +
+	"\ras_of_version\x18\x02 \x01(\x04H\x00R\vasOfVersion\x88\x01\x01\x12\x1a\n" +
+	"\x06txn_id\x18\x03 \x01(\x04H\x01R\x05txnId\x88\x01\x01B\x10\n" +
+	"\x0e_as_of_versionB\t\n" +
+	"\a_txn_id\"9\n" +
 	"\vGetResponse\x12\x14\n" +
 	"\x05found\x18\x01 \x01(\bR\x05found\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\fR\x05value\"\x7f\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value\"\xa6\x01\n" +
 	"\fRangeRequest\x12\x1b\n" +
 	"\tstart_key\x18\x01 \x01(\x04R\bstartKey\x12\x17\n" +
 	"\aend_key\x18\x02 \x01(\x04R\x06endKey\x12'\n" +
-	"\ras_of_version\x18\x03 \x01(\x04H\x00R\vasOfVersion\x88\x01\x01B\x10\n" +
-	"\x0e_as_of_version\"/\n" +
+	"\ras_of_version\x18\x03 \x01(\x04H\x00R\vasOfVersion\x88\x01\x01\x12\x1a\n" +
+	"\x06txn_id\x18\x04 \x01(\x04H\x01R\x05txnId\x88\x01\x01B\x10\n" +
+	"\x0e_as_of_versionB\t\n" +
+	"\a_txn_id\"/\n" +
 	"\x05Entry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\x04R\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value\"G\n" +
@@ -493,12 +769,24 @@ const file_storage_proto_rawDesc = "" +
 	"\aentries\x18\x01 \x03(\v2\x1c.glasshouse.storage.v1.EntryR\aentries\"\x17\n" +
 	"\x15CurrentVersionRequest\"2\n" +
 	"\x16CurrentVersionResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion2\xf1\x02\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\"\x0e\n" +
+	"\fBeginRequest\"&\n" +
+	"\rBeginResponse\x12\x15\n" +
+	"\x06txn_id\x18\x01 \x01(\x04R\x05txnId\"&\n" +
+	"\rCommitRequest\x12\x15\n" +
+	"\x06txn_id\x18\x01 \x01(\x04R\x05txnId\"\x10\n" +
+	"\x0eCommitResponse\"(\n" +
+	"\x0fRollbackRequest\x12\x15\n" +
+	"\x06txn_id\x18\x01 \x01(\x04R\x05txnId\"\x12\n" +
+	"\x10RollbackResponse2\xf9\x04\n" +
 	"\aStorage\x12U\n" +
 	"\x06Insert\x12$.glasshouse.storage.v1.InsertRequest\x1a%.glasshouse.storage.v1.InsertResponse\x12L\n" +
 	"\x03Get\x12!.glasshouse.storage.v1.GetRequest\x1a\".glasshouse.storage.v1.GetResponse\x12R\n" +
 	"\x05Range\x12#.glasshouse.storage.v1.RangeRequest\x1a$.glasshouse.storage.v1.RangeResponse\x12m\n" +
-	"\x0eCurrentVersion\x12,.glasshouse.storage.v1.CurrentVersionRequest\x1a-.glasshouse.storage.v1.CurrentVersionResponseB\x1cZ\x1aglasshouse/proto/storagev1b\x06proto3"
+	"\x0eCurrentVersion\x12,.glasshouse.storage.v1.CurrentVersionRequest\x1a-.glasshouse.storage.v1.CurrentVersionResponse\x12R\n" +
+	"\x05Begin\x12#.glasshouse.storage.v1.BeginRequest\x1a$.glasshouse.storage.v1.BeginResponse\x12U\n" +
+	"\x06Commit\x12$.glasshouse.storage.v1.CommitRequest\x1a%.glasshouse.storage.v1.CommitResponse\x12[\n" +
+	"\bRollback\x12&.glasshouse.storage.v1.RollbackRequest\x1a'.glasshouse.storage.v1.RollbackResponseB\x1cZ\x1aglasshouse/proto/storagev1b\x06proto3"
 
 var (
 	file_storage_proto_rawDescOnce sync.Once
@@ -512,7 +800,7 @@ func file_storage_proto_rawDescGZIP() []byte {
 	return file_storage_proto_rawDescData
 }
 
-var file_storage_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_storage_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_storage_proto_goTypes = []any{
 	(*InsertRequest)(nil),          // 0: glasshouse.storage.v1.InsertRequest
 	(*InsertResponse)(nil),         // 1: glasshouse.storage.v1.InsertResponse
@@ -523,22 +811,34 @@ var file_storage_proto_goTypes = []any{
 	(*RangeResponse)(nil),          // 6: glasshouse.storage.v1.RangeResponse
 	(*CurrentVersionRequest)(nil),  // 7: glasshouse.storage.v1.CurrentVersionRequest
 	(*CurrentVersionResponse)(nil), // 8: glasshouse.storage.v1.CurrentVersionResponse
+	(*BeginRequest)(nil),           // 9: glasshouse.storage.v1.BeginRequest
+	(*BeginResponse)(nil),          // 10: glasshouse.storage.v1.BeginResponse
+	(*CommitRequest)(nil),          // 11: glasshouse.storage.v1.CommitRequest
+	(*CommitResponse)(nil),         // 12: glasshouse.storage.v1.CommitResponse
+	(*RollbackRequest)(nil),        // 13: glasshouse.storage.v1.RollbackRequest
+	(*RollbackResponse)(nil),       // 14: glasshouse.storage.v1.RollbackResponse
 }
 var file_storage_proto_depIdxs = []int32{
-	5, // 0: glasshouse.storage.v1.RangeResponse.entries:type_name -> glasshouse.storage.v1.Entry
-	0, // 1: glasshouse.storage.v1.Storage.Insert:input_type -> glasshouse.storage.v1.InsertRequest
-	2, // 2: glasshouse.storage.v1.Storage.Get:input_type -> glasshouse.storage.v1.GetRequest
-	4, // 3: glasshouse.storage.v1.Storage.Range:input_type -> glasshouse.storage.v1.RangeRequest
-	7, // 4: glasshouse.storage.v1.Storage.CurrentVersion:input_type -> glasshouse.storage.v1.CurrentVersionRequest
-	1, // 5: glasshouse.storage.v1.Storage.Insert:output_type -> glasshouse.storage.v1.InsertResponse
-	3, // 6: glasshouse.storage.v1.Storage.Get:output_type -> glasshouse.storage.v1.GetResponse
-	6, // 7: glasshouse.storage.v1.Storage.Range:output_type -> glasshouse.storage.v1.RangeResponse
-	8, // 8: glasshouse.storage.v1.Storage.CurrentVersion:output_type -> glasshouse.storage.v1.CurrentVersionResponse
-	5, // [5:9] is the sub-list for method output_type
-	1, // [1:5] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	5,  // 0: glasshouse.storage.v1.RangeResponse.entries:type_name -> glasshouse.storage.v1.Entry
+	0,  // 1: glasshouse.storage.v1.Storage.Insert:input_type -> glasshouse.storage.v1.InsertRequest
+	2,  // 2: glasshouse.storage.v1.Storage.Get:input_type -> glasshouse.storage.v1.GetRequest
+	4,  // 3: glasshouse.storage.v1.Storage.Range:input_type -> glasshouse.storage.v1.RangeRequest
+	7,  // 4: glasshouse.storage.v1.Storage.CurrentVersion:input_type -> glasshouse.storage.v1.CurrentVersionRequest
+	9,  // 5: glasshouse.storage.v1.Storage.Begin:input_type -> glasshouse.storage.v1.BeginRequest
+	11, // 6: glasshouse.storage.v1.Storage.Commit:input_type -> glasshouse.storage.v1.CommitRequest
+	13, // 7: glasshouse.storage.v1.Storage.Rollback:input_type -> glasshouse.storage.v1.RollbackRequest
+	1,  // 8: glasshouse.storage.v1.Storage.Insert:output_type -> glasshouse.storage.v1.InsertResponse
+	3,  // 9: glasshouse.storage.v1.Storage.Get:output_type -> glasshouse.storage.v1.GetResponse
+	6,  // 10: glasshouse.storage.v1.Storage.Range:output_type -> glasshouse.storage.v1.RangeResponse
+	8,  // 11: glasshouse.storage.v1.Storage.CurrentVersion:output_type -> glasshouse.storage.v1.CurrentVersionResponse
+	10, // 12: glasshouse.storage.v1.Storage.Begin:output_type -> glasshouse.storage.v1.BeginResponse
+	12, // 13: glasshouse.storage.v1.Storage.Commit:output_type -> glasshouse.storage.v1.CommitResponse
+	14, // 14: glasshouse.storage.v1.Storage.Rollback:output_type -> glasshouse.storage.v1.RollbackResponse
+	8,  // [8:15] is the sub-list for method output_type
+	1,  // [1:8] is the sub-list for method input_type
+	1,  // [1:1] is the sub-list for extension type_name
+	1,  // [1:1] is the sub-list for extension extendee
+	0,  // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_storage_proto_init() }
@@ -546,6 +846,7 @@ func file_storage_proto_init() {
 	if File_storage_proto != nil {
 		return
 	}
+	file_storage_proto_msgTypes[0].OneofWrappers = []any{}
 	file_storage_proto_msgTypes[2].OneofWrappers = []any{}
 	file_storage_proto_msgTypes[4].OneofWrappers = []any{}
 	type x struct{}
@@ -554,7 +855,7 @@ func file_storage_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_storage_proto_rawDesc), len(file_storage_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

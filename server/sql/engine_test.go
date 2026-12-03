@@ -2,6 +2,7 @@ package sql
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"sort"
 	"testing"
@@ -15,10 +16,19 @@ import (
 // It keeps a genuine append-only history (not just a map), so GetAsOf /
 // RangeAsOf are real historical replays here too, not a stub that always
 // agrees with Get/Range — the same honesty standard as the real storage
-// engine's Database::as_of.
+// engine's Database::as_of. Its transaction support mirrors
+// storage/src/grpc_server.rs's own rules for real: only one open
+// transaction at a time, buffered writes invisible to anyone else until
+// Commit, Commit applies the whole buffer atomically (all-or-nothing within
+// this fake's own process memory — there's no crash to protect against
+// here, but the all-or-nothing *application order* is still real).
 type fakeStore struct {
 	data    map[uint64][]byte
 	history []Entry // every insert, in order, including overwrites
+
+	openTxnID uint64 // 0 = none open
+	nextTxnID uint64
+	buffered  []Entry // this transaction's own not-yet-committed writes
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{data: map[uint64][]byte{}} }
@@ -80,6 +90,91 @@ func (f *fakeStore) RangeAsOf(_ context.Context, start, end, version uint64) ([]
 
 func (f *fakeStore) CurrentVersion(_ context.Context) (uint64, error) {
 	return uint64(len(f.history)), nil
+}
+
+func (f *fakeStore) BeginTxn(_ context.Context) (uint64, error) {
+	if f.openTxnID != 0 {
+		return 0, fmt.Errorf("a transaction is already in progress (id %d)", f.openTxnID)
+	}
+	f.nextTxnID++
+	f.openTxnID = f.nextTxnID
+	f.buffered = nil
+	return f.openTxnID, nil
+}
+
+func (f *fakeStore) checkTxn(txnID uint64) error {
+	if f.openTxnID == 0 || f.openTxnID != txnID {
+		return fmt.Errorf("no open transaction with id %d", txnID)
+	}
+	return nil
+}
+
+func (f *fakeStore) InsertTxn(_ context.Context, txnID, key uint64, value []byte) error {
+	if err := f.checkTxn(txnID); err != nil {
+		return err
+	}
+	cp := make([]byte, len(value))
+	copy(cp, value)
+	f.buffered = append(f.buffered, Entry{Key: key, Value: cp})
+	return nil
+}
+
+func (f *fakeStore) GetTxn(_ context.Context, txnID, key uint64) ([]byte, bool, error) {
+	if err := f.checkTxn(txnID); err != nil {
+		return nil, false, err
+	}
+	for i := len(f.buffered) - 1; i >= 0; i-- {
+		if f.buffered[i].Key == key {
+			return f.buffered[i].Value, true, nil
+		}
+	}
+	v, ok := f.data[key]
+	return v, ok, nil
+}
+
+func (f *fakeStore) RangeTxn(_ context.Context, txnID, start, end uint64) ([]Entry, error) {
+	if err := f.checkTxn(txnID); err != nil {
+		return nil, err
+	}
+	merged := map[uint64][]byte{}
+	for k, v := range f.data {
+		if k >= start && k <= end {
+			merged[k] = v
+		}
+	}
+	for _, e := range f.buffered {
+		if e.Key >= start && e.Key <= end {
+			merged[e.Key] = e.Value
+		}
+	}
+	var out []Entry
+	for k, v := range merged {
+		out = append(out, Entry{Key: k, Value: v})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out, nil
+}
+
+func (f *fakeStore) CommitTxn(_ context.Context, txnID uint64) error {
+	if err := f.checkTxn(txnID); err != nil {
+		return err
+	}
+	for _, e := range f.buffered {
+		f.data[e.Key] = e.Value
+		f.history = append(f.history, e)
+	}
+	f.openTxnID = 0
+	f.buffered = nil
+	return nil
+}
+
+func (f *fakeStore) RollbackTxn(_ context.Context, txnID uint64) error {
+	if err := f.checkTxn(txnID); err != nil {
+		return err
+	}
+	f.openTxnID = 0
+	f.buffered = nil
+	return nil
 }
 
 // newTestEngine returns an engine with a database already created and
@@ -339,6 +434,96 @@ func TestSelectAsOfVersionWithPrimaryKeyLookup(t *testing.T) {
 	if len(res.Rows) != 1 || res.Rows[0][1].Str != "bob" {
 		t.Fatalf("expected bob as of version 2, got %+v", res.Rows)
 	}
+}
+
+func TestTransactionCommitAppliesAllWrites(t *testing.T) {
+	e := newTestEngine(t)
+	mustExec(t, e, "CREATE TABLE accounts (id INTEGER, name TEXT)")
+
+	mustExec(t, e, "BEGIN")
+	mustExec(t, e, "INSERT INTO accounts VALUES (1, 'alice')")
+	mustExec(t, e, "INSERT INTO accounts VALUES (2, 'bob')")
+	mustExec(t, e, "COMMIT")
+
+	res := mustExec(t, e, "SELECT * FROM accounts")
+	if len(res.Rows) != 2 {
+		t.Fatalf("expected both rows visible after commit, got %d", len(res.Rows))
+	}
+}
+
+func TestTransactionRollbackAppliesNothing(t *testing.T) {
+	e := newTestEngine(t)
+	mustExec(t, e, "CREATE TABLE accounts (id INTEGER, name TEXT)")
+	mustExec(t, e, "INSERT INTO accounts VALUES (1, 'alice')") // committed before the transaction
+
+	mustExec(t, e, "BEGIN")
+	mustExec(t, e, "INSERT INTO accounts VALUES (2, 'bob')")
+	mustExec(t, e, "ROLLBACK")
+
+	res := mustExec(t, e, "SELECT * FROM accounts")
+	if len(res.Rows) != 1 || res.Rows[0][1].Str != "alice" {
+		t.Fatalf("expected only the pre-transaction row to survive rollback, got %+v", res.Rows)
+	}
+}
+
+func TestTransactionSeesItsOwnUncommittedInsertButNoAutocommitReaderDoes(t *testing.T) {
+	e := newTestEngine(t)
+	mustExec(t, e, "CREATE TABLE accounts (id INTEGER, name TEXT)")
+
+	mustExec(t, e, "BEGIN")
+	mustExec(t, e, "INSERT INTO accounts VALUES (1, 'alice')")
+	// The duplicate-primary-key check reads before inserting (insertRow), so
+	// this also proves read-your-own-writes is wired correctly: a second
+	// insert of the same key inside the SAME open transaction must be
+	// rejected, exactly like it would be outside a transaction.
+	_, err := e.Execute(context.Background(), "INSERT INTO accounts VALUES (1, 'dup')")
+	if err == nil {
+		t.Fatal("expected a duplicate primary key error even for a key only inserted earlier in this same open transaction")
+	}
+
+	res := mustExec(t, e, "SELECT * FROM accounts WHERE id = 1")
+	if len(res.Rows) != 1 || res.Rows[0][1].Str != "alice" {
+		t.Fatalf("expected the transaction's own read to see its own uncommitted insert, got %+v", res.Rows)
+	}
+
+	mustExec(t, e, "ROLLBACK")
+}
+
+func TestBeginTwiceWithoutCommitFails(t *testing.T) {
+	e := newTestEngine(t)
+	mustExec(t, e, "BEGIN")
+	_, err := e.Execute(context.Background(), "BEGIN")
+	if err == nil {
+		t.Fatal("expected starting a second transaction while one is open to fail")
+	}
+	mustExec(t, e, "ROLLBACK")
+}
+
+func TestCommitWithoutBeginFails(t *testing.T) {
+	e := newTestEngine(t)
+	_, err := e.Execute(context.Background(), "COMMIT")
+	if err == nil {
+		t.Fatal("expected COMMIT with no open transaction to fail")
+	}
+}
+
+func TestRollbackWithoutBeginFails(t *testing.T) {
+	e := newTestEngine(t)
+	_, err := e.Execute(context.Background(), "ROLLBACK")
+	if err == nil {
+		t.Fatal("expected ROLLBACK with no open transaction to fail")
+	}
+}
+
+func TestAsOfVersionRejectedInsideOpenTransaction(t *testing.T) {
+	e := newTestEngine(t)
+	mustExec(t, e, "CREATE TABLE accounts (id INTEGER, name TEXT)")
+	mustExec(t, e, "BEGIN")
+	_, err := e.Execute(context.Background(), "SELECT * FROM accounts AS OF VERSION 0")
+	if err == nil {
+		t.Fatal("expected AS OF VERSION to be rejected inside an open transaction")
+	}
+	mustExec(t, e, "ROLLBACK")
 }
 
 func TestSelectUnknownColumnFails(t *testing.T) {

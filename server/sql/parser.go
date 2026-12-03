@@ -72,6 +72,15 @@ func (p *Parser) parseStatement() (Statement, error) {
 		return p.parseSelect()
 	case "SHOW":
 		return p.parseShowVersion()
+	case "BEGIN":
+		p.advance()
+		return BeginStmt{}, nil
+	case "COMMIT":
+		p.advance()
+		return CommitStmt{}, nil
+	case "ROLLBACK":
+		p.advance()
+		return RollbackStmt{}, nil
 	default:
 		return nil, fmt.Errorf("unsupported statement %q at position %d", p.cur().Text, p.cur().Pos)
 	}

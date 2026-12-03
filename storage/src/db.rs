@@ -31,6 +31,10 @@ pub struct Database {
     /// The page file is rebuilt fresh on every open (see module docs) — kept
     /// around only so it gets cleaned up predictably, not reused across runs.
     _page_file_path: PathBuf,
+    /// In-memory only, deliberately not persisted: a transaction open when
+    /// the process dies was never durably committed (see walops.rs), so it
+    /// is correctly gone on the next open regardless of what id it had.
+    next_txn_id: u64,
 }
 
 /// How many operations were replayed from the WAL on open, and whether
@@ -76,6 +80,7 @@ impl Database {
                 tree,
                 wal_path,
                 _page_file_path: page_file_path,
+                next_txn_id: 0,
             },
             RecoveryInfo {
                 replayed,
@@ -89,6 +94,41 @@ impl Database {
     pub fn insert(&mut self, key: u64, value: [u8; VALUE_SIZE]) -> io::Result<()> {
         self.wal.append_insert(key, &value)?;
         self.tree.insert(key, value)
+    }
+
+    /// Begin a transaction. Takes `&mut self` for its whole lifetime, so the
+    /// Rust borrow checker itself enforces v0.5's stated "simple concurrency
+    /// model": nothing else can touch this `Database` (another `begin`,
+    /// another `insert`) until the `Transaction` is committed or rolled
+    /// back and dropped. The gRPC server (which can't hold a borrow across
+    /// separate RPC calls) uses `commit_transaction_batch` directly instead
+    /// — see `grpc_server.rs`.
+    pub fn begin(&mut self) -> Transaction<'_> {
+        self.next_txn_id += 1;
+        let id = self.next_txn_id;
+        Transaction {
+            db: self,
+            id,
+            writes: Vec::new(),
+        }
+    }
+
+    /// Durably apply a whole transaction's buffered writes as one atomic
+    /// unit: a single WAL `write_all` + `sync_data` covering every insert
+    /// plus the commit marker (see `walops.rs`'s module doc comment for why
+    /// this is genuinely atomic across a crash), then applies each write to
+    /// the in-memory tree. Used directly by the gRPC server, which manages
+    /// a transaction's buffered writes itself across separate RPC calls
+    /// (`Transaction::commit` below calls this too, for the in-process API).
+    pub fn commit_transaction_batch(&mut self, txn_id: u64, writes: &[(u64, [u8; VALUE_SIZE])]) -> io::Result<()> {
+        if writes.is_empty() {
+            return Ok(()); // nothing to durably record; a valid empty commit
+        }
+        self.wal.commit_transaction(txn_id, writes)?;
+        for (key, value) in writes {
+            self.tree.insert(*key, *value)?;
+        }
+        Ok(())
     }
 
     pub fn get(&mut self, key: u64) -> io::Result<Option<[u8; VALUE_SIZE]>> {
@@ -170,6 +210,69 @@ impl Drop for AsOfView {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self._page_file_path);
     }
+}
+
+/// A transaction opened via `Database::begin`. Borrows the `Database`
+/// exclusively for its whole lifetime — see `begin`'s doc comment for why
+/// that borrow IS the "simple concurrency model" (one writer at a time),
+/// enforced at compile time for in-process use. Writes are buffered here in
+/// memory and never touch the WAL or the tree until `commit`; `rollback`
+/// (or simply dropping the transaction without committing) discards the
+/// buffer with zero durability footprint — nothing was ever written.
+pub struct Transaction<'a> {
+    db: &'a mut Database,
+    id: u64,
+    writes: Vec<(u64, [u8; VALUE_SIZE])>,
+}
+
+impl<'a> Transaction<'a> {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Buffers the write. Not durable, not visible to anyone else, until
+    /// `commit`.
+    pub fn insert(&mut self, key: u64, value: [u8; VALUE_SIZE]) {
+        self.writes.push((key, value));
+    }
+
+    /// Read-your-own-writes: this transaction's own buffered inserts are
+    /// checked first (most recent for a given key wins), falling through to
+    /// the committed database for anything not yet written in this
+    /// transaction.
+    pub fn get(&mut self, key: u64) -> io::Result<Option<[u8; VALUE_SIZE]>> {
+        for (k, v) in self.writes.iter().rev() {
+            if *k == key {
+                return Ok(Some(*v));
+            }
+        }
+        self.db.get(key)
+    }
+
+    /// Range scan merging this transaction's own buffered writes over the
+    /// committed database's current state (buffered values win on key
+    /// collision) — same read-your-own-writes guarantee as `get`.
+    pub fn range(&mut self, start: u64, end: u64) -> io::Result<Vec<(u64, [u8; VALUE_SIZE])>> {
+        let mut merged: std::collections::BTreeMap<u64, [u8; VALUE_SIZE]> =
+            self.db.range(start, end)?.into_iter().collect();
+        for (k, v) in &self.writes {
+            if *k >= start && *k <= end {
+                merged.insert(*k, *v);
+            }
+        }
+        Ok(merged.into_iter().collect())
+    }
+
+    /// Commits: every buffered write becomes durable as one atomic batch
+    /// (see `Database::commit_transaction_batch`), or none of it does if
+    /// this crashes partway through.
+    pub fn commit(self) -> io::Result<()> {
+        self.db.commit_transaction_batch(self.id, &self.writes)
+    }
+
+    /// Rolls back: the buffer is simply dropped. Nothing durable was ever
+    /// written, so there is nothing to undo.
+    pub fn rollback(self) {}
 }
 
 #[cfg(test)]
@@ -314,6 +417,112 @@ mod tests {
         assert_eq!(historical.get(10).unwrap(), Some(val(10)));
         assert_eq!(historical.get(20).unwrap(), Some(val(20)));
         assert_eq!(db2.get(10).unwrap(), Some(val(111)));
+
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn committed_transaction_is_durable_and_visible() {
+        let path = tmp_path("txn-commit");
+        let (mut db, _) = Database::open(&path, 16).unwrap();
+        {
+            let mut txn = db.begin();
+            txn.insert(1, val(1));
+            txn.insert(2, val(2));
+            txn.commit().unwrap();
+        }
+        assert_eq!(db.get(1).unwrap(), Some(val(1)));
+        assert_eq!(db.get(2).unwrap(), Some(val(2)));
+        assert_eq!(db.current_version(), 2);
+
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn rolled_back_transaction_writes_nothing_durable() {
+        let path = tmp_path("txn-rollback");
+        {
+            let (mut db, _) = Database::open(&path, 16).unwrap();
+            let mut txn = db.begin();
+            txn.insert(1, val(1));
+            txn.rollback();
+            assert_eq!(db.get(1).unwrap(), None, "rollback must not apply to the live tree either");
+            assert_eq!(db.current_version(), 0);
+        }
+
+        // Reopen from nothing but the WAL on disk: zero trace of the
+        // rolled-back transaction, not even an empty record.
+        let (mut db2, info) = Database::open(&path, 16).unwrap();
+        assert_eq!(info.replayed, 0);
+        assert_eq!(db2.get(1).unwrap(), None);
+        assert_eq!(db2.current_version(), 0);
+
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn transaction_sees_its_own_uncommitted_writes_but_nothing_else_does() {
+        let path = tmp_path("txn-read-your-writes");
+        let (mut db, _) = Database::open(&path, 16).unwrap();
+        db.insert(1, val(1)).unwrap();
+
+        let mut txn = db.begin();
+        txn.insert(2, val(2)); // uncommitted
+        assert_eq!(txn.get(1).unwrap(), Some(val(1)), "sees already-committed data");
+        assert_eq!(txn.get(2).unwrap(), Some(val(2)), "sees its own uncommitted write");
+        let scanned = txn.range(0, 10).unwrap();
+        assert_eq!(scanned, vec![(1, val(1)), (2, val(2))]);
+
+        txn.commit().unwrap();
+        assert_eq!(db.get(2).unwrap(), Some(val(2)), "now visible after commit");
+
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_rolled_back_transaction_does_not_block_the_next_one() {
+        let path = tmp_path("txn-sequential");
+        let (mut db, _) = Database::open(&path, 16).unwrap();
+
+        let mut t1 = db.begin();
+        t1.insert(1, val(1));
+        t1.rollback();
+
+        let mut t2 = db.begin();
+        t2.insert(1, val(99)); // same key the rolled-back transaction used
+        t2.commit().unwrap();
+
+        assert_eq!(db.get(1).unwrap(), Some(val(99)));
+        assert_eq!(db.current_version(), 1, "only the committed transaction counts");
+
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn as_of_never_shows_a_transaction_partway_through() {
+        // Versioning is only ever coherent at transaction boundaries: there
+        // is no version number that shows transaction 2's first insert but
+        // not its second, because both become visible atomically at commit.
+        let path = tmp_path("txn-as-of");
+        let (mut db, _) = Database::open(&path, 16).unwrap();
+        db.insert(100, val(100)).unwrap(); // version 1
+
+        let mut txn = db.begin();
+        txn.insert(1, val(1));
+        txn.insert(2, val(2));
+        txn.commit().unwrap(); // versions 2 and 3, together
+
+        assert_eq!(db.current_version(), 3);
+
+        let mut before = db.as_of(1).unwrap();
+        assert_eq!(before.get(100).unwrap(), Some(val(100)));
+        assert_eq!(before.get(1).unwrap(), None);
+        assert_eq!(before.get(2).unwrap(), None);
+
+        let mut after = db.as_of(3).unwrap();
+        assert_eq!(after.get(100).unwrap(), Some(val(100)));
+        assert_eq!(after.get(1).unwrap(), Some(val(1)));
+        assert_eq!(after.get(2).unwrap(), Some(val(2)));
 
         fs::remove_file(&path).unwrap();
     }

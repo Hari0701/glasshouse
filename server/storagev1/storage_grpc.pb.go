@@ -32,13 +32,18 @@ const (
 	Storage_Get_FullMethodName            = "/glasshouse.storage.v1.Storage/Get"
 	Storage_Range_FullMethodName          = "/glasshouse.storage.v1.Storage/Range"
 	Storage_CurrentVersion_FullMethodName = "/glasshouse.storage.v1.Storage/CurrentVersion"
+	Storage_Begin_FullMethodName          = "/glasshouse.storage.v1.Storage/Begin"
+	Storage_Commit_FullMethodName         = "/glasshouse.storage.v1.Storage/Commit"
+	Storage_Rollback_FullMethodName       = "/glasshouse.storage.v1.Storage/Rollback"
 )
 
 // StorageClient is the client API for Storage service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type StorageClient interface {
-	// Insert or overwrite a key. Durable (fsync'd) by the time this returns.
+	// Insert or overwrite a key. Durable (fsync'd) by the time this returns,
+	// UNLESS txn_id is set — then it's buffered in that transaction and only
+	// becomes durable (and visible to anyone else) at Commit.
 	Insert(ctx context.Context, in *InsertRequest, opts ...grpc.CallOption) (*InsertResponse, error)
 	// Point lookup. found=false means the key does not exist.
 	Get(ctx context.Context, in *GetRequest, opts ...grpc.CallOption) (*GetResponse, error)
@@ -48,6 +53,16 @@ type StorageClient interface {
 	// applied (0 = empty database). Versions are a count of operations, not a
 	// timestamp — "AS OF VERSION 3" means "as it looked after the 3rd insert."
 	CurrentVersion(ctx context.Context, in *CurrentVersionRequest, opts ...grpc.CallOption) (*CurrentVersionResponse, error)
+	// v0.5's "simple concurrency model": only one transaction may be open at
+	// a time across the whole server (Begin fails if one already is) — see
+	// docs/decisions.md for why this scope cut is deliberate, not an
+	// oversight. Insert/Get/Range with txn_id set operate inside it
+	// (read-your-own-writes for Get/Range); Commit durably applies every
+	// buffered write as one atomic batch, Rollback discards it with zero
+	// durability footprint.
+	Begin(ctx context.Context, in *BeginRequest, opts ...grpc.CallOption) (*BeginResponse, error)
+	Commit(ctx context.Context, in *CommitRequest, opts ...grpc.CallOption) (*CommitResponse, error)
+	Rollback(ctx context.Context, in *RollbackRequest, opts ...grpc.CallOption) (*RollbackResponse, error)
 }
 
 type storageClient struct {
@@ -98,11 +113,43 @@ func (c *storageClient) CurrentVersion(ctx context.Context, in *CurrentVersionRe
 	return out, nil
 }
 
+func (c *storageClient) Begin(ctx context.Context, in *BeginRequest, opts ...grpc.CallOption) (*BeginResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BeginResponse)
+	err := c.cc.Invoke(ctx, Storage_Begin_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *storageClient) Commit(ctx context.Context, in *CommitRequest, opts ...grpc.CallOption) (*CommitResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CommitResponse)
+	err := c.cc.Invoke(ctx, Storage_Commit_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *storageClient) Rollback(ctx context.Context, in *RollbackRequest, opts ...grpc.CallOption) (*RollbackResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RollbackResponse)
+	err := c.cc.Invoke(ctx, Storage_Rollback_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // StorageServer is the server API for Storage service.
 // All implementations must embed UnimplementedStorageServer
 // for forward compatibility.
 type StorageServer interface {
-	// Insert or overwrite a key. Durable (fsync'd) by the time this returns.
+	// Insert or overwrite a key. Durable (fsync'd) by the time this returns,
+	// UNLESS txn_id is set — then it's buffered in that transaction and only
+	// becomes durable (and visible to anyone else) at Commit.
 	Insert(context.Context, *InsertRequest) (*InsertResponse, error)
 	// Point lookup. found=false means the key does not exist.
 	Get(context.Context, *GetRequest) (*GetResponse, error)
@@ -112,6 +159,16 @@ type StorageServer interface {
 	// applied (0 = empty database). Versions are a count of operations, not a
 	// timestamp — "AS OF VERSION 3" means "as it looked after the 3rd insert."
 	CurrentVersion(context.Context, *CurrentVersionRequest) (*CurrentVersionResponse, error)
+	// v0.5's "simple concurrency model": only one transaction may be open at
+	// a time across the whole server (Begin fails if one already is) — see
+	// docs/decisions.md for why this scope cut is deliberate, not an
+	// oversight. Insert/Get/Range with txn_id set operate inside it
+	// (read-your-own-writes for Get/Range); Commit durably applies every
+	// buffered write as one atomic batch, Rollback discards it with zero
+	// durability footprint.
+	Begin(context.Context, *BeginRequest) (*BeginResponse, error)
+	Commit(context.Context, *CommitRequest) (*CommitResponse, error)
+	Rollback(context.Context, *RollbackRequest) (*RollbackResponse, error)
 	mustEmbedUnimplementedStorageServer()
 }
 
@@ -133,6 +190,15 @@ func (UnimplementedStorageServer) Range(context.Context, *RangeRequest) (*RangeR
 }
 func (UnimplementedStorageServer) CurrentVersion(context.Context, *CurrentVersionRequest) (*CurrentVersionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CurrentVersion not implemented")
+}
+func (UnimplementedStorageServer) Begin(context.Context, *BeginRequest) (*BeginResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Begin not implemented")
+}
+func (UnimplementedStorageServer) Commit(context.Context, *CommitRequest) (*CommitResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Commit not implemented")
+}
+func (UnimplementedStorageServer) Rollback(context.Context, *RollbackRequest) (*RollbackResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Rollback not implemented")
 }
 func (UnimplementedStorageServer) mustEmbedUnimplementedStorageServer() {}
 func (UnimplementedStorageServer) testEmbeddedByValue()                 {}
@@ -227,6 +293,60 @@ func _Storage_CurrentVersion_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Storage_Begin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BeginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(StorageServer).Begin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Storage_Begin_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(StorageServer).Begin(ctx, req.(*BeginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Storage_Commit_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CommitRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(StorageServer).Commit(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Storage_Commit_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(StorageServer).Commit(ctx, req.(*CommitRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Storage_Rollback_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RollbackRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(StorageServer).Rollback(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Storage_Rollback_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(StorageServer).Rollback(ctx, req.(*RollbackRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Storage_ServiceDesc is the grpc.ServiceDesc for Storage service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -249,6 +369,18 @@ var Storage_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CurrentVersion",
 			Handler:    _Storage_CurrentVersion_Handler,
+		},
+		{
+			MethodName: "Begin",
+			Handler:    _Storage_Begin_Handler,
+		},
+		{
+			MethodName: "Commit",
+			Handler:    _Storage_Commit_Handler,
+		},
+		{
+			MethodName: "Rollback",
+			Handler:    _Storage_Rollback_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
