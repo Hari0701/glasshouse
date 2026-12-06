@@ -93,10 +93,32 @@ Build a thin vertical slice first, then widen it. Do not start a version before 
   change during the run — a real table's drift between observation and next query would add some
   warm error too.
 
-## v0.5: Transactions and benchmarks
-- Basic ACID transactions with a simple concurrency model.
-- Public benchmarks against SQLite and PostgreSQL on defined workloads.
+## v0.5: Transactions and benchmarks — IN PROGRESS
+- Basic ACID transactions with a simple concurrency model. — DONE
+- Public benchmarks against SQLite and PostgreSQL on defined workloads. — not started
 - Exit: results, charts and limitations documented.
+- Built (transactions): `storage/src/walops.rs` rewritten for transaction grouping — a
+  transaction's inserts are `OP_TXN_INSERT` records, buffered by replay and only applied if a
+  matching `OP_TXN_COMMIT` record is also found intact; commit writes every insert plus the commit
+  marker as ONE `write_all` + ONE `sync_data`, so a crash mid-write leaves either the whole batch
+  or none of it. `db.rs`'s `Database::begin()` returns a `Transaction<'_>` that borrows `Database`
+  exclusively — the Rust borrow checker itself enforces the "simple concurrency model" (one writer
+  at a time) for in-process use, at zero runtime cost. The real exit-criterion-grade proof:
+  `storage/tests/crash_transaction_atomicity.rs` spawns a worker as a real process and sends a real
+  SIGKILL at a random point across 25 trials (every trial landed mid-flight); every transaction
+  recovered either entirely present or entirely absent, never partial. gRPC gained
+  `Begin`/`Commit`/`Rollback`; the server keeps a transaction's buffered writes in its own mutex
+  (separate from `Database`'s), since a `Transaction`'s borrow can't span separate RPC calls — only
+  one open transaction allowed server-wide, `Begin`/autocommit-`Insert` both rejected while one is
+  open. SQL gained `BEGIN`/`COMMIT`/`ROLLBACK`; the engine routes `INSERT`/`SELECT` through the open
+  transaction when one exists (read-your-own-writes, including through the duplicate-primary-key
+  check). `AS OF VERSION` is rejected inside an open transaction (a stated, deliberate scope cut).
+  18 new tests (Rust: 6 unit + 1 real SIGKILL crash test, Go: 11).
+  Known gaps, stated: no isolation between concurrent transactions (there can only ever be one at a
+  time, so "isolation" is trivial rather than engineered — a real MVCC/locking scheme is future
+  work), no transactional `UPDATE`/`DELETE` (neither statement exists yet at all), and triggers
+  fired from inside a transaction are not yet rolled back together with their parent insert.
+- Not yet built: public benchmarks against SQLite and PostgreSQL (the actual exit criterion) — next.
 
 ## v0.6: Containers and distribution
 - A single Dockerfile that builds the Go server (statically linked, embeds or talks to the Rust storage engine) into one minimal image — the Python estimator and TS dashboard ship as separate optional images, matching the existing "optional components degrade gracefully" rule.

@@ -29,6 +29,10 @@ const EXAMPLES = [
   "CREATE TRIGGER log_insert AFTER INSERT ON users INSERT INTO audit_log VALUES (NEW.id, NEW.name)",
   "SHOW VERSION",
   "SELECT * FROM users AS OF VERSION 1",
+  "BEGIN",
+  "INSERT INTO users VALUES (3, 'carol')",
+  "COMMIT",
+  "ROLLBACK",
 ];
 
 function formatValue(v: Value): string {
