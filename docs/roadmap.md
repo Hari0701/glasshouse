@@ -93,10 +93,10 @@ Build a thin vertical slice first, then widen it. Do not start a version before 
   change during the run — a real table's drift between observation and next query would add some
   warm error too.
 
-## v0.5: Transactions and benchmarks — IN PROGRESS
+## v0.5: Transactions and benchmarks — DONE
 - Basic ACID transactions with a simple concurrency model. — DONE
-- Public benchmarks against SQLite and PostgreSQL on defined workloads. — not started
-- Exit: results, charts and limitations documented.
+- Public benchmarks against SQLite and PostgreSQL on defined workloads. — DONE
+- Exit: results, charts and limitations documented. — DONE: [`benchmarks/db-benchmark.md`](../benchmarks/db-benchmark.md)
 - Built (transactions): `storage/src/walops.rs` rewritten for transaction grouping — a
   transaction's inserts are `OP_TXN_INSERT` records, buffered by replay and only applied if a
   matching `OP_TXN_COMMIT` record is also found intact; commit writes every insert plus the commit
@@ -118,7 +118,18 @@ Build a thin vertical slice first, then widen it. Do not start a version before 
   time, so "isolation" is trivial rather than engineered — a real MVCC/locking scheme is future
   work), no transactional `UPDATE`/`DELETE` (neither statement exists yet at all), and triggers
   fired from inside a transaction are not yet rolled back together with their parent insert.
-- Not yet built: public benchmarks against SQLite and PostgreSQL (the actual exit criterion) — next.
+- Built (benchmarks): `server/cmd/benchmark` runs four defined workloads (autocommit insert, one
+  batched-transaction insert, random point lookups, a filtered full scan) against glasshouse (the
+  real Rust server + real gRPC + the real Go SQL engine — no shortcut), SQLite
+  (`modernc.org/sqlite`, a real on-disk file — not `:memory:`, which never fsyncs and would make
+  the comparison durability-free and meaningless), and a real local PostgreSQL 14 instance.
+  Published, honest result: glasshouse loses every workload here (SQLite's in-process, no-network
+  path and PostgreSQL's decades of optimization both win, as expected at this stage) — the report
+  states why plainly rather than picking favorable workloads: a real gRPC round trip per operation,
+  an extra duplicate-key-check round trip per insert (the same correctness feature the v0.3
+  SQLite-comparison test demanded), and no secondary indexes yet. Full report and log-scale chart:
+  [`benchmarks/db-benchmark.md`](../benchmarks/db-benchmark.md),
+  [`benchmarks/db-benchmark-chart.svg`](../benchmarks/db-benchmark-chart.svg).
 
 ## v0.6: Containers and distribution
 - A single Dockerfile that builds the Go server (statically linked, embeds or talks to the Rust storage engine) into one minimal image — the Python estimator and TS dashboard ship as separate optional images, matching the existing "optional components degrade gracefully" rule.
