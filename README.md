@@ -4,7 +4,7 @@ A transparent data platform: it stores data, answers queries, and **shows its wo
 
 Every result comes with a trace of why it came back. Every change is versioned, so you can ask what the data looked like at any earlier moment. A learned component estimates query costs, and a live dashboard shows what the engine is doing.
 
-## Status (honest, as of v0.3)
+## Status (honest, as of v0.6)
 
 This is a real, working, small relational engine — not a prototype sketch. What's actually built,
 each claim linked to the test that backs it:
@@ -16,21 +16,43 @@ each claim linked to the test that backs it:
   a real OS process and sends it a real `SIGKILL` at a random point, 25 trials, 0–139 genuine
   committed writes per trial — zero writes lost, ever.
   [`storage/tests/crash_recovery.rs`](storage/tests/crash_recovery.rs).
+- **Real ACID transactions**: `BEGIN`/`COMMIT`/`ROLLBACK`, proven atomic the same way — a real
+  SIGKILL at a random point, mid-transaction, across 25 trials; every transaction recovered either
+  entirely present or entirely absent, never partial.
+  [`storage/tests/crash_transaction_atomicity.rs`](storage/tests/crash_transaction_atomicity.rs).
 - **A real gRPC server and client** (Rust server, Go client), tested end-to-end over a real TCP
   socket, not a mock. [`server/client_test.go`](server/client_test.go).
-- **A small SQL layer** (`server/sql/`): `CREATE TABLE` / `INSERT` / `SELECT ... WHERE`, a planner
-  that uses the primary key as an index when it can, and an explain trace on every query result
-  saying exactly how it was executed.
+- **A small SQL layer** (`server/sql/`): databases, tables, triggers, `INSERT`/`SELECT ... WHERE`,
+  time-travel (`SELECT ... AS OF VERSION n`), and an explain trace on every query result saying
+  exactly how it was executed.
 - **Checked against real SQLite**, not just against itself: 500 randomized operations, same
   sequence, both engines, every `SELECT` diffed row-for-row.
   [`server/sql_sqlite_compare_test.go`](server/sql_sqlite_compare_test.go) — this is the test that
   caught a real primary-key bug before anyone outside this repo ever saw it.
+- **A learned row-count estimator** (`intelligence/`), published honestly against a static
+  baseline — it loses on cold-start queries and wins overall, both reported, not cherry-picked.
+  [`benchmarks/estimator-comparison.md`](benchmarks/estimator-comparison.md).
+- **Published benchmarks against SQLite and PostgreSQL** on four defined workloads — glasshouse
+  loses every one of them right now, and the report says exactly why.
+  [`benchmarks/db-benchmark.md`](benchmarks/db-benchmark.md).
 - **A dashboard** (`dashboard/`): a real SQL editor and explain-trace viewer, talking to the real
   engine over a small HTTP API (`server/httpapi/`) — no mocked data in that path.
+- **A single Docker image** (`docker/`): both processes (storage + API server), one `docker run`
+  away — see "Running it" below.
 
 What isn't built yet, so nobody has to guess: no `UPDATE`/`DELETE`, no joins, no secondary indexes,
-no versioning/time-travel, no learned cost estimator, no replication. These are the next roadmap
+no replication, no concurrent transactions (only one at a time). These are the next roadmap
 versions ([docs/roadmap.md](docs/roadmap.md)), not silently-assumed-solved gaps.
+
+## Running it
+
+```bash
+docker build -f docker/Dockerfile -t glasshouse .
+docker run -p 8080:8080 -v glasshouse-data:/var/lib/glasshouse glasshouse
+```
+
+See [docker/README.md](docker/README.md) for your first query, why the port is 8080 (not
+PostgreSQL's 5432), and the full stack via `docker compose up`.
 
 ## The claim
 

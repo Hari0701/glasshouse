@@ -1,0 +1,34 @@
+# The full stack: the database (docker/Dockerfile, storage+API in one
+# container) plus the optional dashboard and intelligence service — both
+# genuinely optional per docs/architecture.md's "every optional component
+# must degrade gracefully" rule: `docker compose up glasshouse` alone is a
+# complete, working database.
+services:
+  glasshouse:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    ports:
+      - "8080:8080"
+    volumes:
+      - glasshouse-data:/var/lib/glasshouse
+
+  dashboard:
+    build:
+      context: ./dashboard
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8080
+    depends_on:
+      - glasshouse
+
+  intelligence:
+    build:
+      context: ./intelligence
+    ports:
+      - "8090:8090"
+    command: ["python3", "service.py", "8090"]
+
+volumes:
+  glasshouse-data:

@@ -131,12 +131,28 @@ Build a thin vertical slice first, then widen it. Do not start a version before 
   [`benchmarks/db-benchmark.md`](../benchmarks/db-benchmark.md),
   [`benchmarks/db-benchmark-chart.svg`](../benchmarks/db-benchmark-chart.svg).
 
-## v0.6: Containers and distribution
-- A single Dockerfile that builds the Go server (statically linked, embeds or talks to the Rust storage engine) into one minimal image — the Python estimator and TS dashboard ship as separate optional images, matching the existing "optional components degrade gracefully" rule.
-- Multi-arch build (amd64 + arm64) published to Docker Hub and GHCR, tagged by semver (`glasshouse:0.6.0`, `glasshouse:latest`), same convention as `postgres:16`.
-- A `docker run -p 5432:5432 glasshouse` one-liner that works with no config, plus the existing `docker-compose.yml` for the full stack (server + dashboard + estimator).
-- A minimal persistent-volume example in the README (`-v glasshouse-data:/var/lib/glasshouse`).
-- Exit: someone with zero local setup can `docker run` the image and run their first query within a minute, timed and documented.
+## v0.6: Containers and distribution — IN PROGRESS
+- A single Dockerfile that builds the Go server (statically linked, embeds or talks to the Rust storage engine) into one minimal image — the Python estimator and TS dashboard ship as separate optional images, matching the existing "optional components degrade gracefully" rule. — DONE
+- Multi-arch build (amd64 + arm64) published to Docker Hub and GHCR, tagged by semver (`glasshouse:0.6.0`, `glasshouse:latest`), same convention as `postgres:16`. — deliberately not done yet (see below)
+- A `docker run -p 5432:5432 glasshouse` one-liner that works with no config, plus the existing `docker-compose.yml` for the full stack (server + dashboard + estimator). — DONE, port changed to 8080 (see `docker/README.md`)
+- A minimal persistent-volume example in the README (`-v glasshouse-data:/var/lib/glasshouse`). — DONE
+- Exit: someone with zero local setup can `docker run` the image and run their first query within a minute, timed and documented. — DONE: 1 second, measured for real, not estimated — see [`docker/README.md`](../docker/README.md).
+- Built: `docker/Dockerfile` (multi-stage: Rust storage server + Go API server, both built from
+  source into one minimal runtime image), `docker/entrypoint.sh` (starts both processes, the
+  storage server internal-only), `docker-compose.yml` plus `dashboard/Dockerfile` and
+  `intelligence/Dockerfile` for the full optional stack — all three images build cleanly. Verified
+  for real, not just written: `docker run` → `CREATE DATABASE` → first query in 1 second; stopped
+  the container and started a new one against the same volume, and the data was still there.
+  **Port is 8080, not the roadmap draft's 5432** — glasshouse doesn't speak the PostgreSQL wire
+  protocol, so using Postgres's own port number would quietly imply a client compatibility that
+  isn't real; `docker/README.md` explains the change.
+- **Deliberately not done yet: publishing a multi-arch image to Docker Hub/GHCR.** Per this file's
+  own "Milestone habits" section below: publishing containers before the repository itself is
+  public erodes trust ("an empty or toy image under a real tag"). The image builds and runs
+  correctly locally; publishing it is the right next step once the v0.3 "repo goes public"
+  milestone actually happens, not before.
+- Known gaps, stated: no real process supervisor inside the container (a fixed 1-second sleep
+  between starting the storage process and the API server, not a health check), no TLS, no auth.
 
 ## Later ideas
 - Natural-language querying in the dashboard, once v0.3's SQL layer exists: an LLM translates a question
