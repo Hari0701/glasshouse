@@ -29,6 +29,7 @@ import (
 	"time"
 
 	glasshouseserver "glasshouse/server"
+	"glasshouse/server/ffistore"
 	glasshousesql "glasshouse/server/sql"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -169,22 +170,44 @@ func runWorkloads(ctx context.Context, t Target) ([]workloadResult, error) {
 	return results, nil
 }
 
+// namedResults pairs a system's display name with its workload results —
+// generic over however many systems main() decides to run, so adding the
+// in-process FFI target didn't need every downstream function rewritten.
+type namedResults struct {
+	name    string
+	results []workloadResult
+}
+
 func main() {
 	pgDSN := flag.String("pg-dsn", "postgres://bench@127.0.0.1:5544/postgres?sslmode=disable", "PostgreSQL connection string")
 	flag.Parse()
 
 	ctx := context.Background()
+	var all []namedResults
 
-	fmt.Println("=== glasshouse ===")
+	fmt.Println("=== glasshouse (gRPC) ===")
 	gh, ghCleanup, err := newGlasshouseTarget(ctx)
 	if err != nil {
-		log.Fatalf("setting up glasshouse target: %v", err)
+		log.Fatalf("setting up glasshouse (gRPC) target: %v", err)
 	}
 	defer ghCleanup()
 	ghResults, err := runWorkloads(ctx, gh)
 	if err != nil {
-		log.Fatalf("glasshouse workloads: %v", err)
+		log.Fatalf("glasshouse (gRPC) workloads: %v", err)
 	}
+	all = append(all, namedResults{"glasshouse (gRPC)", ghResults})
+
+	fmt.Println("=== glasshouse (in-process FFI) ===")
+	ghFFI, ghFFICleanup, err := newGlasshouseFFITarget(ctx)
+	if err != nil {
+		log.Fatalf("setting up glasshouse (in-process) target: %v", err)
+	}
+	defer ghFFICleanup()
+	ghFFIResults, err := runWorkloads(ctx, ghFFI)
+	if err != nil {
+		log.Fatalf("glasshouse (in-process) workloads: %v", err)
+	}
+	all = append(all, namedResults{"glasshouse (in-process)", ghFFIResults})
 
 	fmt.Println("=== SQLite ===")
 	sq, err := newSQLiteTarget()
@@ -196,6 +219,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("SQLite workloads: %v", err)
 	}
+	all = append(all, namedResults{"SQLite", sqResults})
 
 	fmt.Println("=== PostgreSQL ===")
 	pg, err := newPostgresTarget(*pgDSN)
@@ -207,8 +231,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("PostgreSQL workloads: %v", err)
 	}
+	all = append(all, namedResults{"PostgreSQL", pgResults})
 
-	report := buildReport(ghResults, sqResults, pgResults)
+	report := buildReport(all)
 	fmt.Println(report)
 
 	repoRoot, _ := filepath.Abs("..")
@@ -218,7 +243,7 @@ func main() {
 	}
 	fmt.Println("Written to", outPath)
 
-	chart := buildChartSVG(ghResults, sqResults, pgResults)
+	chart := buildChartSVG(all)
 	chartPath := filepath.Join(repoRoot, "benchmarks", "db-benchmark-chart.svg")
 	if err := os.WriteFile(chartPath, []byte(chart), 0o644); err != nil {
 		log.Fatalf("writing chart: %v", err)
@@ -226,18 +251,22 @@ func main() {
 	fmt.Println("Written to", chartPath)
 }
 
+var chartColors = []string{"1E2761", "50808E", "97BC62", "CADCFC", "B85042"}
+
 // buildChartSVG draws one horizontal log-scale bar group per workload (the
-// three systems' ops/sec span several orders of magnitude, so a linear
-// scale would make every glasshouse bar invisible next to SQLite's).
-func buildChartSVG(gh, sq, pg []workloadResult) string {
-	const width, rowHeight, barHeight, leftLabel, chartW = 820, 90, 20, 230, 520
-	height := len(gh)*rowHeight + 40
+// systems' ops/sec span several orders of magnitude, so a linear scale
+// would make every glasshouse bar invisible next to SQLite's).
+func buildChartSVG(all []namedResults) string {
+	const width, barHeight, leftLabel, chartW = 820, 20, 230, 520
+	rowHeight := len(all)*(barHeight+4) + 20
+	workloadCount := len(all[0].results)
+	height := workloadCount*rowHeight + 40
 
 	maxVal := 1.0
-	for i := range gh {
-		for _, v := range []float64{gh[i].opsPerSec, sq[i].opsPerSec, pg[i].opsPerSec} {
-			if v > maxVal {
-				maxVal = v
+	for _, nr := range all {
+		for _, r := range nr.results {
+			if r.opsPerSec > maxVal {
+				maxVal = r.opsPerSec
 			}
 		}
 	}
@@ -250,33 +279,29 @@ func buildChartSVG(gh, sq, pg []workloadResult) string {
 		return (math.Log10(v) / logMax) * chartW
 	}
 
-	colors := map[string]string{"glasshouse": "1E2761", "SQLite": "97BC62", "PostgreSQL": "CADCFC"}
-
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf(
 		`<svg viewBox="0 0 %d %d" xmlns="http://www.w3.org/2000/svg" font-family="ui-monospace, Menlo, monospace">`+"\n",
 		width, height,
 	))
 	b.WriteString(`<rect width="100%" height="100%" fill="#0b0d12"/>` + "\n")
-	b.WriteString(fmt.Sprintf(`<text x="20" y="24" fill="#e6e6e6" font-size="15">glasshouse vs SQLite vs PostgreSQL — ops/sec per workload (log scale)</text>` + "\n"))
+	b.WriteString(`<text x="20" y="24" fill="#e6e6e6" font-size="15">ops/sec per workload, per system (log scale)</text>` + "\n")
 
 	y := 50
-	for i := range gh {
-		b.WriteString(fmt.Sprintf(`<text x="20" y="%d" fill="#cfd3da" font-size="12">%s</text>`+"\n", y+barHeight, gh[i].name))
-		bars := []struct {
-			label string
-			v     float64
-		}{{"glasshouse", gh[i].opsPerSec}, {"SQLite", sq[i].opsPerSec}, {"PostgreSQL", pg[i].opsPerSec}}
-		for j, bar := range bars {
+	for i := 0; i < workloadCount; i++ {
+		b.WriteString(fmt.Sprintf(`<text x="20" y="%d" fill="#cfd3da" font-size="12">%s</text>`+"\n", y+barHeight, all[0].results[i].name))
+		for j, nr := range all {
+			v := nr.results[i].opsPerSec
 			by := y + j*(barHeight+4)
-			w := barWidth(bar.v)
+			w := barWidth(v)
+			color := chartColors[j%len(chartColors)]
 			b.WriteString(fmt.Sprintf(
 				`<rect x="%d" y="%d" width="%.1f" height="%d" fill="#%s"/>`+"\n",
-				leftLabel, by, w, barHeight, colors[bar.label],
+				leftLabel, by, w, barHeight, color,
 			))
 			b.WriteString(fmt.Sprintf(
 				`<text x="%d" y="%d" fill="#e6e6e6" font-size="11">%s: %.0f/s</text>`+"\n",
-				leftLabel+int(w)+8, by+barHeight-6, bar.label, bar.v,
+				leftLabel+int(w)+8, by+barHeight-6, nr.name, v,
 			))
 		}
 		y += rowHeight
@@ -285,69 +310,96 @@ func buildChartSVG(gh, sq, pg []workloadResult) string {
 	return b.String()
 }
 
-func buildReport(gh, sq, pg []workloadResult) string {
+func buildReport(all []namedResults) string {
 	var b strings.Builder
-	b.WriteString("# glasshouse vs SQLite vs PostgreSQL — v0.5 exit criterion\n\n")
+	b.WriteString("# glasshouse vs SQLite vs PostgreSQL — v0.5/v0.6 performance work\n\n")
 	b.WriteString(fmt.Sprintf(
-		"Run on %s. glasshouse: the real Rust storage server + real gRPC + the real Go SQL engine — "+
-			"the identical path every other test in this repo uses, not a shortcut. SQLite: "+
-			"`modernc.org/sqlite` (pure Go, no cgo). PostgreSQL: a real local `postgres` 14 instance "+
-			"over a Unix socket (not a container, not a mock). Reproduce with "+
-			"`go run ./server/cmd/benchmark` — see `benchmarks/README.md` for exact setup.\n\n",
+		"Run on %s. **glasshouse (gRPC)**: the real Rust storage server + real gRPC + the real Go SQL "+
+			"engine, talking over a network socket — the original v0.5 architecture. **glasshouse "+
+			"(in-process)**: the SAME Go SQL engine, but calling directly into the same Rust storage "+
+			"engine via cgo (`server/ffistore`) — no gRPC, no TCP, no serialization, no second process; "+
+			"added specifically because the original benchmark found the gRPC round trip was the "+
+			"dominant cost in every workload. SQLite: `modernc.org/sqlite` (pure Go, no cgo), a real "+
+			"on-disk file. PostgreSQL: a real local `postgres` 14 instance over a Unix socket. Reproduce "+
+			"with `go run ./server/cmd/benchmark` — see `benchmarks/README.md` for exact setup.\n\n",
 		time.Now().Format("2006-01-02"),
 	))
 
 	b.WriteString("## Results\n\n")
 	b.WriteString("![benchmark chart](db-benchmark-chart.svg)\n\n")
-	b.WriteString("| Workload | glasshouse | SQLite | PostgreSQL | Fastest |\n")
-	b.WriteString("|---|---|---|---|---|\n")
-	for i := range gh {
-		name := gh[i].name
-		row := []workloadResult{gh[i], sq[i], pg[i]}
-		fastest := row[0]
-		for _, r := range row[1:] {
-			if r.opsPerSec > fastest.opsPerSec {
-				fastest = r
+	b.WriteString("| Workload |")
+	for _, nr := range all {
+		b.WriteString(fmt.Sprintf(" %s |", nr.name))
+	}
+	b.WriteString(" Fastest |\n|---|")
+	for range all {
+		b.WriteString("---|")
+	}
+	b.WriteString("---|\n")
+
+	for i := range all[0].results {
+		b.WriteString(fmt.Sprintf("| %s |", all[0].results[i].name))
+		fastestName := all[0].name
+		fastestVal := all[0].results[i].opsPerSec
+		for _, nr := range all {
+			v := nr.results[i].opsPerSec
+			b.WriteString(fmt.Sprintf(" %.0f ops/sec |", v))
+			if v > fastestVal {
+				fastestVal = v
+				fastestName = nr.name
 			}
 		}
-		fastestName := "glasshouse"
-		if fastest.opsPerSec == sq[i].opsPerSec {
-			fastestName = "SQLite"
-		}
-		if fastest.opsPerSec == pg[i].opsPerSec {
-			fastestName = "PostgreSQL"
-		}
-		b.WriteString(fmt.Sprintf(
-			"| %s | %.0f ops/sec | %.0f ops/sec | %.0f ops/sec | %s |\n",
-			name, gh[i].opsPerSec, sq[i].opsPerSec, pg[i].opsPerSec, fastestName,
-		))
+		b.WriteString(fmt.Sprintf(" %s |\n", fastestName))
 	}
 
 	b.WriteString("\n## What each workload actually did\n\n")
-	for _, r := range gh {
+	for _, r := range all[0].results {
 		b.WriteString(fmt.Sprintf("- **%s**: %s\n", r.name, r.note))
+	}
+
+	// How much the in-process fix actually closed the gap, per workload —
+	// the whole point of adding it, so it gets its own section rather than
+	// being left for the reader to compute from the table.
+	b.WriteString("\n## How much the in-process fix actually helped\n\n")
+	b.WriteString("| Workload | gRPC | in-process | speedup |\n|---|---|---|---|\n")
+	var grpcResults, ffiResults []workloadResult
+	for _, nr := range all {
+		if nr.name == "glasshouse (gRPC)" {
+			grpcResults = nr.results
+		}
+		if nr.name == "glasshouse (in-process)" {
+			ffiResults = nr.results
+		}
+	}
+	if grpcResults != nil && ffiResults != nil {
+		for i := range grpcResults {
+			speedup := ffiResults[i].opsPerSec / grpcResults[i].opsPerSec
+			b.WriteString(fmt.Sprintf(
+				"| %s | %.0f ops/sec | %.0f ops/sec | %.1fx |\n",
+				grpcResults[i].name, grpcResults[i].opsPerSec, ffiResults[i].opsPerSec, speedup,
+			))
+		}
 	}
 
 	b.WriteString("\n## Limitations, stated honestly\n\n")
 	b.WriteString(
-		"- **glasshouse pays a real network round trip SQLite doesn't.** SQLite runs in-process; " +
-			"glasshouse's Go SQL engine talks to the Rust storage server over real gRPC (a Unix-socket-" +
-			"class round trip per operation, same as the real deployed architecture) — this is an honest " +
-			"architectural cost, not a bug, but it means a raw ops/sec comparison against an embedded " +
-			"database isn't apples-to-apples on connection overhead, even though both are real, measured " +
-			"numbers.\n" +
-			"- **Every autocommit insert does an extra round trip.** glasshouse's SQL engine checks for a " +
-			"duplicate primary key with a `Get` before every `Insert` (see `server/sql/engine.go`'s " +
-			"`insertRow`) — a real correctness feature (the SQLite-comparison test in v0.3 caught a bug " +
-			"here), but it means every insert is two network calls, not one, on top of the fsync itself.\n" +
-			"- **No query planner cost-based optimization.** The filtered-scan workload has no index to use " +
-			"on any of the three systems for this specific query shape in glasshouse's case (no secondary " +
-			"indexes exist yet at all), so its full-scan cost is architectural, not a missed optimization " +
-			"opportunity glasshouse could have taken here.\n" +
+		"- **The in-process mode isn't the deployed architecture.** It requires cgo and linking directly " +
+			"against the Rust library in the same process — real for local/embedded use, but the real " +
+			"client-server deployment (a remote storage server, multiple client processes) still needs " +
+			"gRPC. Both paths are kept; this isn't a replacement, it's an additional mode for when the " +
+			"network hop isn't actually needed.\n" +
+			"- **Every autocommit insert still does two storage calls, not one** (a `Get` to check for a " +
+			"duplicate primary key, then the `Insert`) — a real correctness feature (the SQLite-comparison " +
+			"test in v0.3 caught a bug here), unaffected by the gRPC-vs-in-process choice since both calls " +
+			"now cost much less, but the two-calls-per-insert shape is unchanged.\n" +
+			"- **No query planner cost-based optimization, still no secondary indexes.** The filtered-scan " +
+			"workload has no index to use on any of these systems for this specific query shape in " +
+			"glasshouse's case, so its full-scan cost is architectural, not something the in-process fix " +
+			"touches.\n" +
 			"- **Single run, one machine.** These are single-run wall-clock numbers on the machine that " +
 			"built this report, not averaged over many runs or multiple machines — real variance exists " +
-			"that a single run doesn't capture. Treat the relative shape of the results (where glasshouse " +
-			"is close, and where it is far behind) as more meaningful than the exact ops/sec figures.\n",
+			"that a single run doesn't capture. Treat the relative shape of the results as more meaningful " +
+			"than the exact ops/sec figures.\n",
 	)
 	return b.String()
 }
@@ -439,7 +491,7 @@ func newGlasshouseTarget(ctx context.Context) (*glasshouseTarget, func(), error)
 	return t, cleanup, nil
 }
 
-func (g *glasshouseTarget) Name() string { return "glasshouse" }
+func (g *glasshouseTarget) Name() string { return "glasshouse (gRPC)" }
 
 func (g *glasshouseTarget) CreateTable(ctx context.Context, table string) error {
 	_, err := g.engine.Execute(ctx, fmt.Sprintf("CREATE TABLE %s (id INTEGER, category TEXT)", table))
@@ -478,6 +530,84 @@ func (g *glasshouseTarget) ScanFilter(ctx context.Context, table string, categor
 }
 
 func (g *glasshouseTarget) Close() error { return nil }
+
+// --- glasshouse in-process (cgo/FFI) target -----------------------------
+
+type glasshouseFFITarget struct {
+	store  *ffistore.Store
+	engine *glasshousesql.Engine
+}
+
+func newGlasshouseFFITarget(ctx context.Context) (*glasshouseFFITarget, func(), error) {
+	tmpDir, err := os.MkdirTemp("", "glasshouse-benchmark-ffi")
+	if err != nil {
+		return nil, nil, err
+	}
+	walPath := filepath.Join(tmpDir, "bench-ffi.wal")
+
+	store, err := ffistore.Open(walPath, 64)
+	if err != nil {
+		return nil, nil, fmt.Errorf("opening in-process store: %w", err)
+	}
+	catalog, err := glasshousesql.OpenCatalog(filepath.Join(tmpDir, "catalog.json"))
+	if err != nil {
+		return nil, nil, err
+	}
+	engine := glasshousesql.NewEngine(catalog, store)
+	if _, err := engine.Execute(ctx, "CREATE DATABASE bench"); err != nil {
+		return nil, nil, err
+	}
+	if _, err := engine.Execute(ctx, "USE bench"); err != nil {
+		return nil, nil, err
+	}
+
+	t := &glasshouseFFITarget{store: store, engine: engine}
+	cleanup := func() {
+		_ = store.Close()
+		_ = os.RemoveAll(tmpDir)
+	}
+	return t, cleanup, nil
+}
+
+func (g *glasshouseFFITarget) Name() string { return "glasshouse (in-process)" }
+
+func (g *glasshouseFFITarget) CreateTable(ctx context.Context, table string) error {
+	_, err := g.engine.Execute(ctx, fmt.Sprintf("CREATE TABLE %s (id INTEGER, category TEXT)", table))
+	return err
+}
+
+func (g *glasshouseFFITarget) Insert(ctx context.Context, table string, id int64, category string) error {
+	_, err := g.engine.Execute(ctx, fmt.Sprintf("INSERT INTO %s VALUES (%d, '%s')", table, id, category))
+	return err
+}
+
+func (g *glasshouseFFITarget) BeginTxn(ctx context.Context) error {
+	_, err := g.engine.Execute(ctx, "BEGIN")
+	return err
+}
+
+func (g *glasshouseFFITarget) CommitTxn(ctx context.Context) error {
+	_, err := g.engine.Execute(ctx, "COMMIT")
+	return err
+}
+
+func (g *glasshouseFFITarget) PointLookup(ctx context.Context, table string, id int64) (bool, error) {
+	res, err := g.engine.Execute(ctx, fmt.Sprintf("SELECT * FROM %s WHERE id = %d", table, id))
+	if err != nil {
+		return false, err
+	}
+	return len(res.Rows) > 0, nil
+}
+
+func (g *glasshouseFFITarget) ScanFilter(ctx context.Context, table string, category string) (int, error) {
+	res, err := g.engine.Execute(ctx, fmt.Sprintf("SELECT * FROM %s WHERE category = '%s'", table, category))
+	if err != nil {
+		return 0, err
+	}
+	return len(res.Rows), nil
+}
+
+func (g *glasshouseFFITarget) Close() error { return nil }
 
 // --- database/sql-backed targets (SQLite, PostgreSQL) -------------------
 

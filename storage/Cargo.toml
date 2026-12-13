@@ -15,3 +15,8 @@ tonic-build = "0.12"
 [lib]
 name = "storage"
 path = "src/lib.rs"
+# cdylib so Go can link against this directly via cgo (server/ffistore) with
+# no process boundary at all — see ffi.rs's module doc comment for why this
+# exists. rlib is kept too: the grpc_server/bench/crash_worker binaries and
+# the storage crate's own tests still use this as an ordinary Rust library.
+crate-type = ["cdylib", "rlib"]

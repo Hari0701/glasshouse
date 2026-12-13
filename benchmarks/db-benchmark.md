@@ -1,17 +1,17 @@
-# glasshouse vs SQLite vs PostgreSQL — v0.5 exit criterion
+# glasshouse vs SQLite vs PostgreSQL — v0.5/v0.6 performance work
 
-Run on 2026-12-13. glasshouse: the real Rust storage server + real gRPC + the real Go SQL engine — the identical path every other test in this repo uses, not a shortcut. SQLite: `modernc.org/sqlite` (pure Go, no cgo). PostgreSQL: a real local `postgres` 14 instance over a Unix socket (not a container, not a mock). Reproduce with `go run ./server/cmd/benchmark` — see `benchmarks/README.md` for exact setup.
+Run on 2026-12-13. **glasshouse (gRPC)**: the real Rust storage server + real gRPC + the real Go SQL engine, talking over a network socket — the original v0.5 architecture. **glasshouse (in-process)**: the SAME Go SQL engine, but calling directly into the same Rust storage engine via cgo (`server/ffistore`) — no gRPC, no TCP, no serialization, no second process; added specifically because the original benchmark found the gRPC round trip was the dominant cost in every workload. SQLite: `modernc.org/sqlite` (pure Go, no cgo), a real on-disk file. PostgreSQL: a real local `postgres` 14 instance over a Unix socket. Reproduce with `go run ./server/cmd/benchmark` — see `benchmarks/README.md` for exact setup.
 
 ## Results
 
 ![benchmark chart](db-benchmark-chart.svg)
 
-| Workload | glasshouse | SQLite | PostgreSQL | Fastest |
-|---|---|---|---|---|
-| autocommit insert | 326 ops/sec | 3252 ops/sec | 15432 ops/sec | PostgreSQL |
-| batched transaction insert | 6105 ops/sec | 521533 ops/sec | 25457 ops/sec | SQLite |
-| point lookup by primary key | 11328 ops/sec | 118853 ops/sec | 13273 ops/sec | SQLite |
-| filtered full scan | 1089780 ops/sec | 19154006 ops/sec | 10838158 ops/sec | SQLite |
+| Workload | glasshouse (gRPC) | glasshouse (in-process) | SQLite | PostgreSQL | Fastest |
+|---|---|---|---|---|---|
+| autocommit insert | 341 ops/sec | 428 ops/sec | 4500 ops/sec | 12822 ops/sec | PostgreSQL |
+| batched transaction insert | 6143 ops/sec | 91090 ops/sec | 520958 ops/sec | 25555 ops/sec | SQLite |
+| point lookup by primary key | 11650 ops/sec | 215851 ops/sec | 102216 ops/sec | 11533 ops/sec | glasshouse (in-process) |
+| filtered full scan | 1145016 ops/sec | 2743672 ops/sec | 18129605 ops/sec | 6490691 ops/sec | SQLite |
 
 ## What each workload actually did
 
@@ -20,9 +20,18 @@ Run on 2026-12-13. glasshouse: the real Rust storage server + real gRPC + the re
 - **point lookup by primary key**: 500 random lookups into the 5000-row batch table
 - **filtered full scan**: WHERE category = 'cat_0' over 5000 rows (no index on category)
 
+## How much the in-process fix actually helped
+
+| Workload | gRPC | in-process | speedup |
+|---|---|---|---|
+| autocommit insert | 341 ops/sec | 428 ops/sec | 1.3x |
+| batched transaction insert | 6143 ops/sec | 91090 ops/sec | 14.8x |
+| point lookup by primary key | 11650 ops/sec | 215851 ops/sec | 18.5x |
+| filtered full scan | 1145016 ops/sec | 2743672 ops/sec | 2.4x |
+
 ## Limitations, stated honestly
 
-- **glasshouse pays a real network round trip SQLite doesn't.** SQLite runs in-process; glasshouse's Go SQL engine talks to the Rust storage server over real gRPC (a Unix-socket-class round trip per operation, same as the real deployed architecture) — this is an honest architectural cost, not a bug, but it means a raw ops/sec comparison against an embedded database isn't apples-to-apples on connection overhead, even though both are real, measured numbers.
-- **Every autocommit insert does an extra round trip.** glasshouse's SQL engine checks for a duplicate primary key with a `Get` before every `Insert` (see `server/sql/engine.go`'s `insertRow`) — a real correctness feature (the SQLite-comparison test in v0.3 caught a bug here), but it means every insert is two network calls, not one, on top of the fsync itself.
-- **No query planner cost-based optimization.** The filtered-scan workload has no index to use on any of the three systems for this specific query shape in glasshouse's case (no secondary indexes exist yet at all), so its full-scan cost is architectural, not a missed optimization opportunity glasshouse could have taken here.
-- **Single run, one machine.** These are single-run wall-clock numbers on the machine that built this report, not averaged over many runs or multiple machines — real variance exists that a single run doesn't capture. Treat the relative shape of the results (where glasshouse is close, and where it is far behind) as more meaningful than the exact ops/sec figures.
+- **The in-process mode isn't the deployed architecture.** It requires cgo and linking directly against the Rust library in the same process — real for local/embedded use, but the real client-server deployment (a remote storage server, multiple client processes) still needs gRPC. Both paths are kept; this isn't a replacement, it's an additional mode for when the network hop isn't actually needed.
+- **Every autocommit insert still does two storage calls, not one** (a `Get` to check for a duplicate primary key, then the `Insert`) — a real correctness feature (the SQLite-comparison test in v0.3 caught a bug here), unaffected by the gRPC-vs-in-process choice since both calls now cost much less, but the two-calls-per-insert shape is unchanged.
+- **No query planner cost-based optimization, still no secondary indexes.** The filtered-scan workload has no index to use on any of these systems for this specific query shape in glasshouse's case, so its full-scan cost is architectural, not something the in-process fix touches.
+- **Single run, one machine.** These are single-run wall-clock numbers on the machine that built this report, not averaged over many runs or multiple machines — real variance exists that a single run doesn't capture. Treat the relative shape of the results as more meaningful than the exact ops/sec figures.

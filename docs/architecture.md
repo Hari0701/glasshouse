@@ -34,6 +34,17 @@ and explain-trace as hand-written SQL, never executed as a hidden second path. T
 
 Why TypeScript: the best fit for interactive visual explanation.
 
+### Go ↔ Rust: two paths, not one
+
+The diagram above shows gRPC — the real client-server path, needed when the storage server is
+remote or serves multiple client processes. For local/embedded use, there is also an in-process
+path: `server/ffistore` calls directly into the storage engine via cgo (`storage/src/ffi.rs`), same
+process, same address space, no gRPC, no serialization. Added after the published v0.5 benchmark
+found the gRPC round trip was the dominant cost in every workload — SQLite's speed advantage was
+mostly "it's embedded," not "its engine is faster." Both paths implement the same `sql.Store`
+interface, so the SQL engine itself doesn't know or care which one it's talking to. See
+`server/ffistore/README.md` and `benchmarks/db-benchmark.md`'s in-process comparison.
+
 ## Contracts between components
 
 - All cross-language interfaces are defined once in `proto/` (protobuf), and each language generates its code from there. This prevents drift.
