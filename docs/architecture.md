@@ -59,7 +59,7 @@ glasshouse/
 ## Testing strategy
 
 - Storage: unit tests, then crash tests that kill the process mid-write and verify recovery.
-- Engine: randomized tests that run the same operations on Glasshouse and on SQLite and compare results.
+- Engine: randomized tests that run the same operations on GlasshouseDB and on SQLite and compare results.
 - Contracts: generated clients tested against each server.
 - One command (`make demo`) starts the whole system locally.
 

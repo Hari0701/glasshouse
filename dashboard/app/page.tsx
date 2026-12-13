@@ -57,7 +57,7 @@ export default function Page() {
       setResult(body);
       setHistory((h) => [{ sql, ok: !body.error }, ...h].slice(0, 20));
     } catch (e) {
-      setResult({ error: `could not reach glasshouse API at ${API_URL}: ${String(e)}` });
+      setResult({ error: `could not reach GlasshouseDB API at ${API_URL}: ${String(e)}` });
     } finally {
       setLoading(false);
     }
@@ -65,7 +65,7 @@ export default function Page() {
 
   return (
     <main style={{ maxWidth: 900, margin: "0 auto", padding: "32px 24px" }}>
-      <h1 style={{ fontSize: 20, marginBottom: 4 }}>glasshouse</h1>
+      <h1 style={{ fontSize: 20, marginBottom: 4 }}>GlasshouseDB</h1>
       <p style={{ color: "#888", marginTop: 0, marginBottom: 24, fontSize: 13 }}>
         Raw SQL editor and explain-trace viewer. Every SELECT below explains how it was executed
         — point lookup by primary key, or a full table scan — because that is the whole point

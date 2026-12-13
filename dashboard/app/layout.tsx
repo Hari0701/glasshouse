@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "glasshouse",
-  description: "A SQL editor and explain-trace viewer for the glasshouse database.",
+  title: "GlasshouseDB",
+  description: "A SQL editor and explain-trace viewer for the GlasshouseDB database.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

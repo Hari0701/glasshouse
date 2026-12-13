@@ -4,13 +4,13 @@
 
 | Decision | Options | Status |
 |---|---|---|
-| Name | Glasshouse (placeholder); check GitHub and package registries | Open |
+| Name | GlasshouseDB — checked: `glasshouse` alone is taken on every major TLD (.com since 2002, .io, .ai) and as a GitHub namespace (393+ existing repos named "glasshouse"); `glasshousedb` is free on both. Repo renamed to `Hari0701/glasshousedb`. | Decided |
 | License | Apache-2.0 or MIT | Choose before going public |
 | Storage structure | B+ tree first; evaluate LSM later | B+ tree |
 | Language split | Rust storage, Go server, Python intelligence, TypeScript dashboard | Proposed |
 | Contract format | protobuf + gRPC | Proposed |
 | Start order | Rust storage first, or Go server with an in-process store first | Open |
-| Desktop packaging | Ship a native Mac/Windows app (not just a server + Docker image) so someone can download and run Glasshouse locally with no setup | Noted — design for later, see below |
+| Desktop packaging | Ship a native Mac/Windows app (not just a server + Docker image) so someone can download and run GlasshouseDB locally with no setup | Noted — design for later, see below |
 
 ## Risks
 
@@ -40,7 +40,7 @@ Method: pick one weakness, reproduce it on an existing engine with a benchmark, 
 
 ## Desktop app (Mac / Windows)
 
-Alongside the server + container path (v0.6), Glasshouse should also be downloadable as a native desktop
+Alongside the server + container path (v0.6), GlasshouseDB should also be downloadable as a native desktop
 app — like DBeaver or TablePlus, but for *our own* engine, not a client for someone else's. Double-click,
 no Docker, no terminal, a local database running with the explain-trace dashboard built in.
 

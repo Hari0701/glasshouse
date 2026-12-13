@@ -1,4 +1,4 @@
-# Glasshouse (working name)
+# GlasshouseDB
 
 A transparent data platform: it stores data, answers queries, and **shows its work**.
 
@@ -32,7 +32,7 @@ each claim linked to the test that backs it:
 - **A learned row-count estimator** (`intelligence/`), published honestly against a static
   baseline — it loses on cold-start queries and wins overall, both reported, not cherry-picked.
   [`benchmarks/estimator-comparison.md`](benchmarks/estimator-comparison.md).
-- **Published benchmarks against SQLite and PostgreSQL** on four defined workloads — glasshouse
+- **Published benchmarks against SQLite and PostgreSQL** on four defined workloads — GlasshouseDB
   loses every one of them right now, and the report says exactly why.
   [`benchmarks/db-benchmark.md`](benchmarks/db-benchmark.md).
 - **A dashboard** (`dashboard/`): a real SQL editor and explain-trace viewer, talking to the real
@@ -56,7 +56,7 @@ PostgreSQL's 5432), and the full stack via `docker compose up`.
 
 ## The claim
 
-Most databases are black boxes. Glasshouse is built so you can see inside:
+Most databases are black boxes. GlasshouseDB is built so you can see inside:
 
 1. **Explain everything.** Each query returns rows plus a trace of the pages, indexes and plan steps that produced them.
 2. **Time travel.** All changes are versioned. Query or diff any earlier state.
