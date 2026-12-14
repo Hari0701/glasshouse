@@ -53,10 +53,12 @@ starts the database (port 8080), the dashboard (port 3000), and the intelligence
 
 ## Known gaps, stated honestly
 
-- **One container, two processes, no real supervisor.** `entrypoint.sh` starts the Rust storage
-  server in the background, sleeps a fixed second, then execs the Go API server in the foreground.
-  There's no health-checked startup ordering and no automatic restart if the storage process dies
-  independently of the container — real future work, not silently assumed solved.
+- **One container, one process.** The image now runs the Go API server talking to the Rust storage
+  engine in-process via cgo/FFI (`server/ffistore`), the same path the benchmark proved out — see
+  `docs/architecture.md`'s "Go <-> Rust: two paths, not one". There's no second process to
+  sequence, race, or fail independently; the `grpc_server` binary is still built into the image for
+  anyone who wants to run the storage engine as a standalone remote server (see
+  `docker-compose.yml`), but this image's own entrypoint doesn't start it.
 - **No multi-arch build published yet.** This Dockerfile builds for whatever architecture you run
   `docker build` on. Publishing a multi-arch (amd64 + arm64) image to Docker Hub/GHCR is the next
   v0.6 step, deliberately not done until the repository itself is public (see
